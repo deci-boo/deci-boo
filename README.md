@@ -36,10 +36,10 @@
 
 Open `http://<ESP32-IP>/` using the address printed in the ESP32 Serial Monitor at 115200. The old `/dash` link redirects here.
 
-- **เฝ้าระวังเสียง** shows live amplitude, thresholds, and the number of alert events since the STM32 started. Sound that continues through the 1.2 s alert hold counts as one event. Turning the dial changes the threshold and pressing it restores 400.
-- **Roar Games** asks for two different nicknames and characters for a real match. Start a turn on the web or with the KY-040 button. After a 3 s countdown, the STM32 measures peak and time at or above the game threshold. A passing turn needs at least 0.2 s above the threshold. The score uses `th/10`, `(peak−th)/20`, and the percentage of the turn spent at or above the threshold. The higher total wins.
+- **IoT** shows live amplitude, thresholds, and the number of alert events since the STM32 started. Sound that continues through the 1.2 s alert hold counts as one event. Turning the dial changes the threshold and pressing it restores 400.
+- **Game** asks for two different nicknames and characters for a real match. Start a turn on the web or with the KY-040 button. After a 3 s countdown, the STM32 measures peak and time at or above the game threshold. A passing turn needs at least 0.2 s above the threshold. The score uses `th/10`, `(peak−th)/20`, and the percentage of the turn spent at or above the threshold. The higher total wins.
 - The STM32 reports a single mode to every tab. Starting a match pauses monitoring, preserves its threshold, and locks its controls. Finishing, exiting, or losing contact with the game for 30 s returns the STM32 to monitoring.
-- Ranked play uses 3 rounds per player, a 3 s roar window and threshold 2000. The leaderboard keeps the best board-verified total per exact nickname. Turn off ranked play to customize settings. The ESP32 keeps the top 10 and the most recent 24 matches in flash and uses match IDs to deduplicate retries within that history.
+- Both modes offer a slider and a number field for the threshold. Unranked play is the default. Choose **จัดอันดับ** to use 3 rounds per player, a 3 s roar window and threshold 2000. The leaderboard keeps the best board-verified total per exact nickname. The ESP32 keeps the top 10 and the most recent 24 matches in flash and uses match IDs to deduplicate retries within that history.
 
 Edit [`web/game.html`](web/game.html) and run `python3 tools/embed_html.py` to regenerate the ESP32 header. Development simulation is available at `/?sim=1`. Hold Space for simulated sound and press Enter to simulate the KY-040 button.
 

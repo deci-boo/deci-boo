@@ -44,8 +44,7 @@ button{font:inherit;cursor:pointer}
 
 /* ---------- select screen ---------- */
 #select{max-width:1100px;margin:0 auto;padding:28px 16px 40px;text-align:center}
-#select h1{font-size:clamp(40px,8vw,84px);color:var(--amber);text-shadow:0 0 24px rgba(255,170,0,.45),4px 4px 0 #3b1d00;line-height:1}
-#select h1 small{display:block;font-size:.38em;color:var(--ink);letter-spacing:.3em;text-shadow:none;margin-top:6px}
+#select > h2{font-size:clamp(26px,5vw,46px);color:var(--amber);line-height:1.2}
 .lede{color:var(--mute);margin:14px 0 24px}
 .pick-head{display:grid;grid-template-columns:1fr auto 1fr;gap:18px;align-items:center;margin-bottom:14px}
 .vs{align-self:center;font:900 54px Impact,sans-serif;color:var(--amber);text-shadow:0 0 18px #ff9d00}
@@ -172,8 +171,6 @@ select{background:#0c0e13;color:var(--ink);border:1px solid var(--line);border-r
 .controls{display:grid;grid-template-columns:1.1fr 1.3fr 1fr;gap:12px;margin-top:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
 .card h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--mute);letter-spacing:.04em;text-transform:uppercase}
-.thv{font:900 44px Impact,sans-serif;color:var(--amber);line-height:1}
-.thv small{font:600 13px system-ui;color:var(--mute);margin-left:6px}
 input[type=range]{width:100%;accent-color:var(--amber);margin:10px 0 6px}
 .presets{display:flex;gap:6px;flex-wrap:wrap}
 .presets button{flex:1;min-width:52px;padding:6px 0;border-radius:8px;border:1px solid var(--line);background:#0e1016;color:var(--ink);font-size:13px}
@@ -220,19 +217,32 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   .side .spr{max-width:120px;margin:0 auto}
 }
 
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.app-header .title {
+  font-size: clamp(24px, 5vw, 34px);
+  color: var(--amber);
+}
 .app-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  max-width: 1100px;
-  margin: 0 auto;
-  padding: 16px;
 }
 .app-tabs button[aria-pressed="true"] {
   color: var(--amber);
   border-color: var(--amber);
 }
 #monitorView {
+  width: calc(100% - 32px);
   max-width: 720px;
   margin: 16px auto;
   padding: 20px;
@@ -259,25 +269,48 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   gap: 8px;
   margin-top: 16px;
 }
-#monitorTarget {
-  width: 6rem;
+.threshold-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.25rem;
+  align-items: center;
+  gap: 8px 12px;
+}
+#monitorForm .threshold-control {
+  flex: 0 0 100%;
+}
+.threshold-control label {
+  grid-column: 1 / -1;
+}
+.threshold-control input[type="range"] {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--amber);
+}
+.threshold-control input[type="number"] {
+  width: 100%;
   padding: 7px;
   color: var(--ink);
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 8px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
 }
 </style>
 </head>
 <body>
 
-<nav class="app-tabs" aria-label="มุมมอง Deci-Boo">
-  <button type="button" class="ghost" id="tabMonitor" aria-pressed="true">เฝ้าระวังเสียง</button>
-  <button type="button" class="ghost" id="tabGame" aria-pressed="false">Roar Games</button>
-</nav>
+<header class="app-header">
+  <h1 class="title">Deci-Boo!</h1>
+  <nav class="app-tabs" aria-label="โหมดของแอป">
+    <button type="button" class="ghost" id="tabMonitor" aria-pressed="true">IoT</button>
+    <button type="button" class="ghost" id="tabGame" aria-pressed="false">Game</button>
+  </nav>
+</header>
 
 <section id="monitorView" class="card">
-  <h1 class="title">เฝ้าระวังเสียง</h1>
+  <h2 class="title">ระดับเสียง</h2>
   <p id="monitorStatus">รอ STM32…</p>
   <progress id="monitorMeter" value="0" max="4095" aria-label="ระดับเสียง"></progress>
   <dl class="monitor-values">
@@ -287,9 +320,12 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <div><dt>เหตุเสียงตั้งแต่เปิดบอร์ด</dt><dd id="monitorEvents">—</dd></div>
   </dl>
   <form id="monitorForm">
-    <label for="monitorTarget">ตั้งเกณฑ์เสียงดัง</label>
-    <input id="monitorTarget" type="number" min="100" max="4000" required disabled>
-    <button type="submit" class="ghost" id="monitorApply" disabled>บันทึก</button>
+    <div class="threshold-control">
+      <label for="monitorRange">ปรับเกณฑ์เสียงดัง</label>
+      <input id="monitorRange" type="range" min="100" max="4000" value="400" disabled>
+      <input id="monitorTarget" type="number" min="100" max="4000" aria-label="เกณฑ์เสียงดังแบบตัวเลข" required disabled>
+    </div>
+    <button type="submit" class="ghost" id="monitorApply" disabled>ใช้เกณฑ์นี้</button>
     <output id="monitorFeedback" aria-live="polite"></output>
   </form>
 </section>
@@ -297,12 +333,12 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 <div id="gameView" class="hidden">
 <!-- ======================= SELECT ======================= -->
 <section id="select">
-  <h1 class="title">DECI-BOO!<small>ROAR GAMES</small></h1>
+  <h2 class="title">Game</h2>
   <p class="lede">มาดูกันว่าใครคำรามได้ดังและนานกว่า</p>
   <div class="pick-head">
-    <div class="pslot" data-p="0"><h2 class="title">PLAYER 1</h2><input id="pn0" maxlength="14" placeholder="ชื่อผู้เล่น 1"><b id="pick0">ยังไม่เลือก</b></div>
+    <div class="pslot" data-p="0"><h2 class="title">ผู้เล่น 1</h2><input id="pn0" maxlength="14" placeholder="ชื่อผู้เล่น 1"><b id="pick0">ยังไม่เลือก</b></div>
     <div class="vs">VS</div>
-    <div class="pslot" data-p="1"><h2 class="title">PLAYER 2</h2><input id="pn1" maxlength="14" placeholder="ชื่อผู้เล่น 2"><b id="pick1">ยังไม่เลือก</b></div>
+    <div class="pslot" data-p="1"><h2 class="title">ผู้เล่น 2</h2><input id="pn1" maxlength="14" placeholder="ชื่อผู้เล่น 2"><b id="pick1">ยังไม่เลือก</b></div>
   </div>
   <div class="pick-box">
     <div class="pick-prompt" id="pickPrompt"></div>
@@ -310,7 +346,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <button class="ghost" id="repick">เลือกใหม่</button>
   </div>
   <div class="settings">
-    <label><input type="checkbox" id="ranked" checked> ลงอันดับ (3 รอบ · 3 วิ · เกณฑ์ 2000)</label>
+    <label><input type="checkbox" id="ranked"> จัดอันดับ (3 รอบ · 3 วิ · ล็อกเกณฑ์ 2000)</label>
     <label>จำนวนรอบต่อคน
       <select id="optRounds"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
     </label>
@@ -331,7 +367,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 <!-- ======================= GAME ======================= -->
 <main id="game" class="hidden">
   <div class="hud">
-    <h1 class="title">DECI-BOO!</h1>
+    <h2 class="title">Game</h2>
     <div class="hud-mid" id="hudTurn"></div>
     <div style="display:flex;gap:8px;align-items:center">
       <span class="pill" id="conn">…</span>
@@ -361,9 +397,11 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 
   <section class="controls">
     <div class="card">
-      <h3>Threshold ตานี้</h3>
-      <div class="thv"><span id="thv">2000</span><small>/ 4000</small></div>
-      <input type="range" id="th" min="100" max="4000" step="25" value="2000">
+      <div class="threshold-control">
+        <label for="th">เกณฑ์เสียงตานี้</label>
+        <input type="range" id="th" min="100" max="4000" value="2000">
+        <input type="number" id="gameTarget" min="100" max="4000" value="2000" aria-label="เกณฑ์เสียงตานี้แบบตัวเลข" required>
+      </div>
       <div class="presets" id="presets">
         <button data-v="1000">1000</button><button data-v="2000">2000</button><button data-v="2800">2800</button><button data-v="3500">3500</button>
       </div>
@@ -588,8 +626,15 @@ async function loadLeaderboard() {
 }
 
 const monitorTarget = $('#monitorTarget');
+const monitorRange = $('#monitorRange');
 let monitorEdited = false;
-monitorTarget.addEventListener('input', () => { monitorEdited = true; });
+function editMonitorThreshold(source, target) {
+  monitorEdited = true;
+  $('#monitorFeedback').textContent = '';
+  if (source.validity.valid) target.value = source.value;
+}
+monitorTarget.addEventListener('input', () => editMonitorThreshold(monitorTarget, monitorRange));
+monitorRange.addEventListener('input', () => editMonitorThreshold(monitorRange, monitorTarget));
 
 function renderMonitor(status) {
   const online = Boolean(status?.online);
@@ -603,8 +648,12 @@ function renderMonitor(status) {
   $('#monitorAlert').textContent = online ? status.alert : '—';
   $('#monitorEvents').textContent = online ? status.noise_events ?? '—' : '—';
   $('#monitorMeter').value = live ? status.amp : 0;
-  if (live && !monitorEdited) monitorTarget.value = status.alert;
+  if (live && !monitorEdited) {
+    monitorTarget.value = status.alert;
+    monitorRange.value = status.alert;
+  }
   monitorTarget.disabled = !live;
+  monitorRange.disabled = !live;
   $('#monitorApply').disabled = !live;
 }
 
@@ -732,14 +781,24 @@ function onSample(a) {
 /* =========================================================
    Threshold
    ========================================================= */
-function setTh(v) {
-  v = Math.max(TH_MIN, Math.min(TH_MAX, Math.round(v / 25) * 25));
-  S.th = v; $('#th').value = v; $('#thv').textContent = v;
-  $('#mth').style.left = (v / 4095 * 100) + '%';
+const gameTarget = $('#gameTarget');
+function setTh(value) {
+  S.th = Math.max(TH_MIN, Math.min(TH_MAX, Math.round(value)));
+  $('#th').value = S.th;
+  if (gameTarget.valueAsNumber !== S.th) gameTarget.value = S.th;
+  $('#mth').style.left = (S.th / 4095 * 100) + '%';
 }
 $('#th').addEventListener('input', e => setTh(+e.target.value));
+gameTarget.addEventListener('input', () => {
+  if (gameTarget.validity.valid) setTh(gameTarget.valueAsNumber);
+});
+gameTarget.addEventListener('blur', () => { gameTarget.value = S.th; });
 $('#presets').addEventListener('click', e => { if (e.target.dataset.v) setTh(+e.target.dataset.v); });
-function lockTh(lock) { $('#th').disabled = lock; $('#presets').querySelectorAll('button').forEach(b => b.disabled = lock); }
+function lockTh(lock) {
+  $('#th').disabled = lock;
+  gameTarget.disabled = lock;
+  $('#presets').querySelectorAll('button').forEach(button => { button.disabled = lock; });
+}
 
 /* =========================================================
    Lamps (mirrored on the KY-009 via LED,* commands)
@@ -1002,7 +1061,7 @@ function refreshSelect() {
     el.textContent = m ? mon(m).name : 'ยังไม่เลือก'; el.style.color = m ? mon(m).color : '';
   }
   const pp = $('#pickPrompt');
-  pp.textContent = turn < 0 ? 'พร้อมแล้ว! กดเริ่มเกม' : `PLAYER ${turn + 1} เลือกตัวละคร`;
+  pp.textContent = turn < 0 ? 'พร้อมแล้ว! กดเริ่มเกม' : `ผู้เล่น ${turn + 1} เลือกตัวละคร`;
   pp.style.color = turn === 0 ? 'var(--p1)' : turn === 1 ? 'var(--p2)' : 'var(--amber)';
   $('#repick').classList.toggle('hidden', !S.players[0].m);
   $('#startGame').disabled = !(turn < 0 && canStartGame());
