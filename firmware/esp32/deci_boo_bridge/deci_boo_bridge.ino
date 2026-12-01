@@ -3,6 +3,7 @@
 #include <PubSubClient.h>   // Library Manager: "PubSubClient" by Nick O'Leary
 #include "secrets.h"
 #include "game_html.h"   // generated from web/game.html (python3 tools/embed_html.py)
+#include "game_results.h"
 
 // ====== UART กับ STM32 ======
 #define STM_RX_PIN 18
@@ -57,6 +58,8 @@ int sentAlert = -1;
 int sentMode = -2;
 bool sentOnline = false;
 unsigned long sentEvents = 0;
+bool leaderboardPending = true;
+unsigned long lastLeaderboardTryMs = 0;
 
 bool stmOnline() {
   return lastStmMs != 0 && millis() - lastStmMs < 3000UL;
@@ -171,6 +174,80 @@ void handleCmd() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+int matchNumber(const char *key, int maximum) {
+  const String text = server.arg(key);
+  if (text.isEmpty() || text.length() > 5) return -1;
+  int value = 0;
+  for (size_t i = 0; i < text.length(); ++i) {
+    if (text[i] < '0' || text[i] > '9') return -1;
+    value = value * 10 + text[i] - '0';
+  }
+  return value <= maximum ? value : -1;
+}
+
+bool copyMatchName(String name, char *target) {
+  name.trim();
+  if (name.isEmpty() || name.length() >= PLAYER_NAME_SIZE) return false;
+  for (size_t i = 0; i < name.length(); ++i) {
+    unsigned char c = name[i];
+    if (c < 32 || c == 127) return false;
+  }
+  name.toCharArray(target, PLAYER_NAME_SIZE);
+  return true;
+}
+
+void handleMatchResult() {
+  RoarMatch match{};
+  const String id = server.arg("id");
+  const int rounds = matchNumber("rounds", 6);
+  const int duration = matchNumber("duration", 4000);
+  const int first = matchNumber("score1", 6 * 510);
+  const int second = matchNumber("score2", 6 * 510);
+  const int ranked = matchNumber("ranked", 1);
+  if (!validMatchId(id) || rounds < 1 ||
+      (duration != 2000 && duration != 3000 && duration != 4000) ||
+      first < 0 || second < 0 || first > rounds * 510 || second > rounds * 510 ||
+      ranked < 0 || (ranked && (rounds != 3 || duration != 3000 ||
+                                first > 3 * 405 || second > 3 * 405)) ||
+      !copyMatchName(server.arg("p1"), match.names[0]) ||
+      !copyMatchName(server.arg("p2"), match.names[1]) ||
+      strcmp(match.names[0], match.names[1]) == 0) {
+    server.send(400, "application/json", "{\"ok\":false}");
+    return;
+  }
+  id.toCharArray(match.id, MATCH_ID_SIZE);
+  match.scores[0] = first;
+  match.scores[1] = second;
+  match.ranked = ranked == 1;
+
+  switch (saveGameResult(match)) {
+    case SaveMatchResult::saved:
+      leaderboardPending = true;
+      lastLeaderboardTryMs = 0;
+      server.send(201, "application/json", "{\"ok\":true}");
+      break;
+    case SaveMatchResult::duplicate:
+      server.send(200, "application/json", "{\"ok\":true,\"duplicate\":true}");
+      break;
+    case SaveMatchResult::conflict:
+      server.send(409, "application/json", "{\"ok\":false}");
+      break;
+    case SaveMatchResult::unavailable:
+      server.send(503, "application/json", "{\"ok\":false}");
+      break;
+  }
+}
+
+void handleLeaderboard() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", gameLeaderboard());
+}
+
+void handleRecentMatches() {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", recentGameResults());
+}
+
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -214,7 +291,6 @@ void onMqttMessage(char *topic, byte *payload, unsigned int len) {
 
 // ---------- NETPIE: STM32 -> cloud (device shadow) ----------
 void netpiePublishShadow() {
-  if (lastStmMs == 0) return;  // nothing received from STM32 yet
   unsigned long now = millis();
   unsigned long gap = now - lastShadowMs;
   bool online = stmOnline();
@@ -248,6 +324,17 @@ void netpiePublishShadow() {
   }
 }
 
+void netpiePublishLeaderboard() {
+  if (!leaderboardPending || !hasGameResults()) return;
+  unsigned long now = millis();
+  if (lastLeaderboardTryMs != 0 && now - lastLeaderboardTryMs < NETPIE_RETRY_MS) return;
+  lastLeaderboardTryMs = now;
+  String payload = "{\"data\":";
+  payload += gameLeaderboard();
+  payload += ",\"store\":false,\"trigger\":false}";
+  if (mqtt.publish("@shadow/data/update", payload.c_str())) leaderboardPending = false;
+}
+
 // Call every loop(): keeps the MQTT link alive and reconnects without blocking for long.
 void netpieLoop() {
   if (WiFi.status() != WL_CONNECTED) return;
@@ -263,9 +350,12 @@ void netpieLoop() {
     mqtt.subscribe(NETPIE_TOPIC_PRIVATE_CMD);
     mqtt.subscribe(NETPIE_TOPIC_MSG_CMD);
     sentMode = -2;  // force a fresh status after (re)connecting
+    leaderboardPending = true;
+    lastLeaderboardTryMs = 0;
   }
   mqtt.loop();
   netpiePublishShadow();
+  netpiePublishLeaderboard();
 }
 
 void setup() {
@@ -273,6 +363,7 @@ void setup() {
   Serial1.begin(115200, SERIAL_8N1, STM_RX_PIN, STM_TX_PIN);
   delay(500);
 
+  loadGameResults();
   connectWiFi();
 
   server.on("/", handleRoot);
@@ -280,12 +371,15 @@ void setup() {
   server.on("/dash", handleDash);
   server.on("/api/set", handleSet);
   server.on("/api/cmd", handleCmd);
+  server.on("/api/matches", HTTP_POST, handleMatchResult);
+  server.on("/api/matches", HTTP_GET, handleRecentMatches);
+  server.on("/api/leaderboard", HTTP_GET, handleLeaderboard);
   server.begin();
   Serial.println("WebServer started on port 80");
 
   mqtt.setServer(NETPIE_HOST, NETPIE_PORT);
   mqtt.setCallback(onMqttMessage);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(4096);
   mqtt.setSocketTimeout(5);  // seconds; limits how long a failed connect can block loop()
 }
 

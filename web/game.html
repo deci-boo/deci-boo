@@ -307,6 +307,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <button class="ghost" id="repick">เลือกใหม่</button>
   </div>
   <div class="settings">
+    <label><input type="checkbox" id="ranked" checked> ลงอันดับ (3 รอบ · 3 วิ · เกณฑ์ 2000)</label>
     <label>จำนวนรอบต่อคน
       <select id="optRounds"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
     </label>
@@ -317,6 +318,11 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   <button class="big-btn" id="startGame" disabled>เริ่มเกม!</button>
   <p class="hint" id="selConn"></p>
   <p class="hint" id="gameFeedback" role="status"></p>
+  <details class="card" id="leaderboardPanel">
+    <summary>อันดับคะแนนบนบอร์ด</summary>
+    <ol id="leaderboardList"></ol>
+    <p class="hint" id="leaderboardStatus">ยังไม่มีคะแนนจัดอันดับ</p>
+  </details>
 </section>
 
 <!-- ======================= GAME ======================= -->
@@ -392,9 +398,11 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <div class="spr" id="sprWin"></div>
     <h2 id="winTitle"></h2>
     <p id="winSub"></p>
+    <p id="matchFeedback" role="status"></p>
     <div class="btns">
       <button class="big-btn" id="again">เล่นอีกครั้ง</button>
       <button class="ghost" id="reselect">เลือกตัวใหม่</button>
+      <button class="ghost hidden" id="retryMatch" type="button">ลองบันทึกอีกครั้ง</button>
     </div>
   </div>
 </div>
@@ -510,10 +518,11 @@ function pose(el, p) { el.classList.toggle('roar', p === 'roar'); el.classList.t
 const $ = s => document.querySelector(s);
 const MIN_HOLD = 200, ROW_MAX = 500, TH_MIN = 100, TH_MAX = 4000;
 const KEEP_GAME_MS = 5000;
+const RANKED_THRESHOLD = 2000, RANKED_ROUNDS = 3, RANKED_DURATION = 3000;
 const S = {
   esp: false, online: false, forceSim: /[?&]sim=1/.test(location.search),
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
-  rounds: 3, roarMs: 3000, turn: 0, scores: [[], []], phase: 'select',
+  rounds: 3, roarMs: 3000, ranked: false, turn: 0, scores: [[], []], phase: 'select',
   th: 2000, mode: null, matchId: null, startDeadline: 0, keepAt: 0,
   btnSeq: null, roarSeq: null,
   roar: null, timers: [], simHeld: false, simAmp: 12, mic: null,
@@ -556,6 +565,25 @@ function showView(view) {
   $('#tabGame').setAttribute('aria-pressed', String(!monitor));
 }
 
+async function loadLeaderboard() {
+  if (S.forceSim) return;
+  const status = $('#leaderboardStatus');
+  try {
+    const response = await fetch('/api/leaderboard', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Leaderboard unavailable');
+    const { leaderboard } = await response.json();
+    const rows = leaderboard.map(({ name, score }) => {
+      const row = document.createElement('li');
+      row.textContent = name + ' · ' + score;
+      return row;
+    });
+    $('#leaderboardList').replaceChildren(...rows);
+    status.textContent = rows.length ? '' : 'ยังไม่มีคะแนนจัดอันดับ';
+  } catch {
+    status.textContent = 'โหลดอันดับคะแนนไม่สำเร็จ';
+  }
+}
+
 function renderMonitor(status) {
   const online = Boolean(status?.online);
   const paused = status?.mode === 1 || Boolean(S.matchId);
@@ -573,7 +601,10 @@ function renderMonitor(status) {
 }
 
 $('#tabMonitor').addEventListener('click', () => showView('monitor'));
-$('#tabGame').addEventListener('click', () => showView('game'));
+$('#tabGame').addEventListener('click', () => {
+  showView('game');
+  loadLeaderboard();
+});
 $('#monitorForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (!S.online || S.mode === 1 || S.matchId) return;
@@ -768,7 +799,7 @@ function showLast(sc, who, src) {
    ========================================================= */
 function enterReady() {
   S.phase = 'ready'; S.roar = null;
-  lamps('Y'); sendCmd('LED,Y'); lockTh(false);
+  lamps('Y'); sendCmd('LED,Y'); lockTh(S.ranked);
   $('#go').disabled = !(S.online || S.forceSim); $('#mpk').style.opacity = 0; $('#pkv').textContent = '–'; $('#holdv').textContent = '–';
   [0, 1].forEach(i => pose($('#spr' + i), 'idle'));
   hideBig(); $('#go').textContent = `เริ่มตา ${pname(cur())}`;
@@ -803,6 +834,7 @@ function finishRoar(res) {
   clearTimers();
   const { player: p, round: r, th } = S.roar;
   const sc = score(res.peak, res.hold, th, S.roarMs);
+  sc.fromBoard = res.src === 'STM32';
   S.scores[p][r] = sc; S.phase = 'result';
   lamps(sc.pass ? 'G' : 'R');            // STM32 sets its own KY-009 G/R at the end of ROAR
   const el = $('#spr' + p);
@@ -818,7 +850,33 @@ function nextTurn() {
   if (S.turn >= S.rounds * 2) return endGame();
   enterReady();
 }
+
+let pendingMatch = null;
+async function saveMatch() {
+  const match = pendingMatch;
+  if (!match || match.saving) return;
+  match.saving = true;
+  $('#retryMatch').classList.add('hidden');
+  $('#matchFeedback').textContent = 'กำลังบันทึกผล…';
+  try {
+    const response = await fetch('/api/matches', { method: 'POST', body: match.body, keepalive: true });
+    if (!response.ok) throw new Error('Match save failed');
+    if (pendingMatch === match) {
+      pendingMatch = null;
+      $('#matchFeedback').textContent = match.ranked ? 'บันทึกผลแล้ว · คะแนนเข้าอันดับ' : 'บันทึกผลแล้ว · รอบนี้ไม่ลงอันดับ';
+    }
+    loadLeaderboard();
+  } catch {
+    match.saving = false;
+    if (pendingMatch === match) {
+      $('#matchFeedback').textContent = 'บันทึกผลไม่สำเร็จ';
+      $('#retryMatch').classList.remove('hidden');
+    }
+  }
+}
+
 function endGame() {
+  const match = S.matchId;
   S.phase = 'over'; hideBig(); lamps('OFF'); releaseGame(); render();
   $('#again').disabled = !canStartGame();
   const t = [total(0), total(1)];
@@ -830,6 +888,18 @@ function endGame() {
     $('#winSub').textContent = `${mon(S.players[w].m).name} ${t[w]} : ${t[1 - w]} ${mon(S.players[1 - w].m).name}`;
   } else {
     $('#sprWin').innerHTML = ''; $('#winTitle').textContent = 'เสมอ!'; $('#winSub').textContent = `${t[0]} : ${t[1]}`;
+  }
+  if (match) {
+    const ranked = S.ranked && S.scores.every(rounds =>
+      rounds.length === RANKED_ROUNDS && rounds.every(round => round.fromBoard)
+    );
+    pendingMatch = { ranked, saving: false, body: new URLSearchParams({
+      id: match, p1: pname(0), p2: pname(1), score1: t[0], score2: t[1],
+      rounds: S.rounds, duration: S.roarMs, ranked: ranked ? 1 : 0
+    }) };
+    saveMatch();
+  } else {
+    $('#matchFeedback').textContent = 'โหมดจำลอง';
   }
   $('#end').classList.remove('hidden');
 }
@@ -843,7 +913,10 @@ async function newGame() {
   $('#select').classList.add('hidden');
   $('#game').classList.remove('hidden');
   $('#gameFeedback').textContent = '';
+  $('#retryMatch').classList.add('hidden');
+  $('#matchFeedback').textContent = '';
   S.turn = 0; S.scores = [[], []];
+  if (S.ranked) setTh(RANKED_THRESHOLD);
   for (const p of [0, 1]) {
     sprite($('#spr' + p), S.players[p].m);
     $('#plate' + p).textContent = pname(p).toUpperCase();
@@ -915,10 +988,27 @@ function refreshSelect() {
   $('#startGame').disabled = !(turn < 0 && canStartGame());
 }
 $('#startGame').addEventListener('click', () => {
-  S.players[0].name = $('#pn0').value.trim(); S.players[1].name = $('#pn1').value.trim();
-  S.rounds = +$('#optRounds').value; S.roarMs = +$('#optRoar').value;
+  const names = [$('#pn0').value.trim(), $('#pn1').value.trim()];
+  if (!S.forceSim && (!names[0] || !names[1] || names[0] === names[1])) {
+    $('#gameFeedback').textContent = 'ใส่ชื่อเล่นของผู้เล่นทั้งสองคนให้ต่างกันก่อนเริ่ม';
+    return;
+  }
+  S.players[0].name = names[0]; S.players[1].name = names[1];
+  S.ranked = !S.forceSim && $('#ranked').checked;
+  S.rounds = S.ranked ? RANKED_ROUNDS : +$('#optRounds').value;
+  S.roarMs = S.ranked ? RANKED_DURATION : +$('#optRoar').value;
   buildRows(); newGame();
 });
+function updateGameOptions() {
+  const ranked = $('#ranked').checked;
+  if (ranked) {
+    $('#optRounds').value = RANKED_ROUNDS;
+    $('#optRoar').value = RANKED_DURATION;
+  }
+  $('#optRounds').disabled = ranked;
+  $('#optRoar').disabled = ranked;
+}
+$('#ranked').addEventListener('change', updateGameOptions);
 function toSelect() {
   clearTimers();
   S.phase = 'select';
@@ -929,6 +1019,7 @@ function toSelect() {
 $('#quit').addEventListener('click', toSelect);
 $('#reselect').addEventListener('click', toSelect);
 $('#again').addEventListener('click', newGame);
+$('#retryMatch').addEventListener('click', saveMatch);
 $('#go').addEventListener('click', startTurn);
 const sim = $('#simRoar');
 sim.addEventListener('pointerdown', e => { S.simHeld = true; sim.classList.add('held'); sim.setPointerCapture(e.pointerId); });
@@ -941,7 +1032,13 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { if (e.code === 'Space') S.simHeld = false; });
 
-if (S.forceSim) showView('game');
+if (S.forceSim) {
+  $('#ranked').checked = false;
+  $('#ranked').disabled = true;
+  $('#leaderboardPanel').classList.add('hidden');
+  showView('game');
+}
+updateGameOptions();
 buildSelect(); setTh(S.th); setOnline(false); poll();
 </script>
 </body>
