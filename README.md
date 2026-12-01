@@ -5,7 +5,7 @@
 ## Overview
 
 - **`KY-037` (Microphone Sensor):** Samples ambient sound / scream level via Analog (`PA0` / `ADC1_IN0` peak-to-peak) and Digital threshold (`PA1`).
-- **`KY-040` (Rotary Encoder + Switch):** Adjusts noise/scare threshold in real time (`TIM3` Encoder Mode on `PA6`/`PA7`) and resets/switches mode via push button (`PA8`).
+- **`KY-040` (Rotary Encoder + Switch)** uses `PA6`/`PA7` to adjust the monitoring threshold. The button on `PA8` resets that threshold in monitoring mode and starts a turn in game mode.
 - **`KY-009` (RGB SMD LED):** Displays 3-tier Green → Yellow → Blinking Red indicator via `TIM4` Hardware PWM (`PB6`, `PB8`, `PB9` with 220–330 Ω resistors).
 - **`ESP32-S3` Wi-Fi Bridge:** Bidirectional UART (`USART1` ↔ `Serial1`) hosting a real-time Web Dashboard & threshold control over Wi-Fi.
 
@@ -29,30 +29,43 @@
 
 - **STM32CubeIDE (`NUCLEO-F411RE`):** [`firmware/stm32/test_ky`](firmware/stm32/test_ky)
 - **ESP32-S3 (`Arduino IDE`):** [`firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino`](firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino)
-  - Copy `firmware/esp32/deci_boo_bridge/secrets.example.h` → `secrets.h` and fill in your 2.4 GHz Wi-Fi credentials before uploading.
+  - Install `PubSubClient`. Copy `secrets.example.h` to `secrets.h` in the sketch directory and fill in the 2.4 GHz Wi-Fi and NETPIE Device credentials.
+  - Flash both boards for shared mode and event counts. Use `ESP32S3 Dev Module` with `USB CDC On Boot` enabled for the native USB Serial Monitor.
 
-## Roar Games (Web Game)
+## Web app
 
-Open `http://<ESP32-IP>/` (the old dashboard moved to `/dash`).
+Open `http://<ESP32-IP>/` using the address printed in the ESP32 Serial Monitor at 115200. The old `/dash` link redirects here.
 
-1. Player 1 picks, then Player 2 (one shared grid, no duplicates) → set threshold (web slider or rotate `KY-040`).
-2. Press **Start turn** (or push `KY-040`): yellow light fades over 3 s → **ROAR!** window (2–4 s).
-3. STM32 measures peak + time above threshold → green (pass) / red (fail) on the web and on `KY-009`.
-4. Score = `th/10` + `(peak−th)/20` + `time-above-threshold ratio × 100`. Pass needs peak ≥ th and ≥ 0.2 s above it. Higher center bar wins.
+- **เฝ้าระวังเสียง** shows live amplitude, thresholds, and the number of alert events since the STM32 started. Sound that continues through the 1.2 s alert hold counts as one event. Turning the dial changes the threshold and pressing it restores 400.
+- **Roar Games** asks for two different nicknames and characters for a real match. Start a turn on the web or with the KY-040 button. After a 3 s countdown, the STM32 measures peak and time at or above the game threshold. A passing turn needs at least 0.2 s above the threshold. The score uses `th/10`, `(peak−th)/20`, and the percentage of the turn spent at or above the threshold. The higher total wins.
+- The STM32 reports a single mode to every tab. Starting a match pauses monitoring, preserves its threshold, and locks its controls. Finishing, exiting, or losing contact with the game for 30 s returns the STM32 to monitoring.
+- Ranked play uses 3 rounds per player, a 3 s roar window and threshold 2000. The leaderboard keeps the best board-verified total per exact nickname. Turn off ranked play to customize settings. The ESP32 keeps the top 10 and the most recent 24 matches in flash and uses match IDs to deduplicate retries within that history.
 
-- Source: [`web/game.html`](web/game.html) → after editing run `python3 tools/embed_html.py` to regenerate `game_html.h` for the ESP32.
-- Gameplay uses only the real `KY-037` amplitude from the STM32; Start stays locked until the board is online.
-- Dev-only simulation: open with `?sim=1` (hold `SPACE` = random fake amplitude, `Enter` = KY-040 button).
+Edit [`web/game.html`](web/game.html) and run `python3 tools/embed_html.py` to regenerate the ESP32 header. Development simulation is available at `/?sim=1`. Hold Space for simulated sound and press Enter to simulate the KY-040 button.
 
-UART protocol additions (`\n`-terminated):
+### UART protocol
+
+Each message ends with `\n`.
 
 | Direction | Message | Meaning |
 |---|---|---|
-| Web → STM32 | `GAME,1` / `GAME,0` | Enter / leave game mode (KY-009 controlled by web) |
-| Web → STM32 | `LED,Y` / `LED,F` / `LED,G` / `LED,R` / `LED,OFF` | Yellow / yellow fade 3 s / green / red blink / off |
-| Web → STM32 | `ROAR,<th>,<ms>` | Start a roar window |
-| STM32 → Web | `RES,<peak>,<hold_ms>,<pass>` | Roar result |
-| STM32 → Web | `BTN` | `KY-040` pushed in game mode |
+| ESP32 → STM32 | `GAME,1` / `GAME,KEEP` / `GAME,0` | Enter, renew, or leave game mode |
+| ESP32 → STM32 | `SET_TH,<th>` | Set the monitoring threshold while monitoring |
+| ESP32 → STM32 | `LED,Y` / `LED,F` / `LED,G` / `LED,R` / `LED,OFF` | Set the game LED |
+| ESP32 → STM32 | `ROAR,<th>,<ms>` | Start a roar window with its own threshold |
+| STM32 → ESP32 | `STAT,<amp>,<warn>,<alert>,<state>,<mode>,<noise_events>` | Mode 0 is monitoring and mode 1 is playing |
+| STM32 → ESP32 | `RES,<peak>,<hold_ms>,<pass>` / `BTN` | Roar result or KY-040 game button press |
+
+### NETPIE Dashboard
+
+1. Create a Device in NETPIE, configure its credentials, and connect both boards. Verify that `amp`, `mode` and `noise_events` update in Device Shadow.
+2. In the Dashboard, add the Device as a data source with **Read Shadow**. Add a Gauge for `amp` and Text widgets for `monitor_active` and `noise_events`. A value of zero for `monitor_active` means monitoring is paused or the STM32 is unavailable. During a game, the Shadow retains the last monitoring readings and the Feed receives no new monitoring samples.
+3. For a history chart, create numeric Datatags for `peak` and `noise_events`, and give the Dashboard **Read Feed**. For a threshold slider, enable **Publish Message**, disable the control while `monitor_active` is zero, and send Private Message topic `cmd` with value `"SET_TH," + value`.
+4. Add a Text widget bound to `leaderboard_text` for the ranking. The same Shadow has structured `leaderboard` and `last_match` fields after a result is saved and the ESP32 syncs. On the LAN, `GET /api/leaderboard` returns the ranking and `GET /api/matches` returns the recent match history.
+
+[NETPIE Device Shadow and Feed](https://docs.netpie.io/device-config.html) · [NETPIE Dashboard widgets](https://docs.netpie.io/dashboard.html)
+
+For a hardware check, open the web app in two tabs. Trigger a monitoring alert, start a match, and confirm that the second tab pauses and the count stays unchanged through a roar. Finish the match, then check that both tabs resume monitoring and the results appear in NETPIE. An ESP32 saved result can sync after NETPIE reconnects.
 
 ## Docs
 
