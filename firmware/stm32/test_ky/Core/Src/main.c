@@ -387,18 +387,19 @@ int main(void)
 	              int alen = snprintf(ack, sizeof(ack), "ACK,SET_TH,%ld\n", (long)alert_threshold);
 	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
 	            }
-	            else if (strncmp(u1_rx_buf, "GAME,", 5) == 0)
+	            else if (strcmp(u1_rx_buf, "GAME,0") == 0 ||
+	                     strcmp(u1_rx_buf, "GAME,1") == 0)
 	            {
-	              /* GAME,1 = เข้าโหมดเกม, GAME,0 = กลับโหมด Focus */
-	              game_mode = (atoi(&u1_rx_buf[5]) != 0);
-	              game_led = GLED_OFF;
+	              game_mode = (strcmp(u1_rx_buf, "GAME,1") == 0);
+	              game_led = game_mode ? GLED_YELLOW : GLED_OFF;
 	              game_led_t0 = now;
 	              roar_active = 0;
+
 	              char ack[24];
-	              int alen = snprintf(ack, sizeof(ack), "ACK,GAME,%u\n", game_mode);
+	              int alen = snprintf(ack, sizeof(ack), "ACK,GAME,%u\n", (unsigned)game_mode);
 	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
 	            }
-	            else if (strncmp(u1_rx_buf, "LED,", 4) == 0)
+	            else if (game_mode && strncmp(u1_rx_buf, "LED,", 4) == 0)
 	            {
 	              const char *m = &u1_rx_buf[4];
 	              game_led = (strcmp(m, "Y") == 0) ? GLED_YELLOW :
@@ -406,11 +407,9 @@ int main(void)
 	                         (strcmp(m, "G") == 0) ? GLED_GREEN :
 	                         (strcmp(m, "R") == 0) ? GLED_RED : GLED_OFF;
 	              game_led_t0 = now;
-	              game_mode = 1;
 	            }
-	            else if (strncmp(u1_rx_buf, "ROAR,", 5) == 0)
+	            else if (game_mode && strncmp(u1_rx_buf, "ROAR,", 5) == 0)
 	            {
-	              /* ROAR,<threshold>,<window_ms> -> เริ่มจับเสียงคำราม แล้วตอบ RES,<peak>,<hold_ms>,<pass> */
 	              char *endp = NULL;
 	              int32_t th = strtol(&u1_rx_buf[5], &endp, 10);
 	              int32_t ms = (endp && *endp == ',') ? strtol(endp + 1, NULL, 10) : 3000;
@@ -418,7 +417,7 @@ int main(void)
 	              if (th > MAX_ALERT_TH) th = MAX_ALERT_TH;
 	              if (ms < GAME_MIN_ROAR_MS) ms = GAME_MIN_ROAR_MS;
 	              if (ms > GAME_MAX_ROAR_MS) ms = GAME_MAX_ROAR_MS;
-	              game_mode = 1;
+
 	              roar_th = th;
 	              roar_peak = 0;
 	              roar_hold_ms = 0;
@@ -426,11 +425,12 @@ int main(void)
 	              roar_active = 1;
 	              game_led = GLED_LISTEN;
 	              game_led_t0 = now;
+
 	              char ack[40];
 	              int alen = snprintf(ack, sizeof(ack), "ACK,ROAR,%ld,%ld\n", (long)th, (long)ms);
 	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
 	            }
-	            else if (strcmp(u1_rx_buf, "ROAR_STOP") == 0)
+	            else if (game_mode && strcmp(u1_rx_buf, "ROAR_STOP") == 0)
 	            {
 	              roar_active = 0;
 	              game_led = GLED_OFF;
