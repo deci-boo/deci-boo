@@ -17,7 +17,12 @@ int latestAmp   = 0;
 int latestWarn  = 200;
 int latestAlert = 400;
 int latestState = 0; // 0=QUIET, 1=WARN, 2=ALERT
+int latestMode = -1; // -1=legacy STAT, 0=monitor, 1=game
+unsigned long noiseEvents = 0;
 unsigned long lastStmMs = 0;
+String gameSession;
+unsigned long lastGameRequestMs = 0;
+constexpr unsigned long GAME_SESSION_MS = 32000UL;
 
 // ====== Roar Games state (from STM32) ======
 int roarSeq  = 0;   // increments on every "RES,<peak>,<hold_ms>,<pass>"
@@ -49,140 +54,61 @@ unsigned long lastShadowMs  = 0;
 int cloudPeak = 0;    // highest amp since the last shadow upload (so short spikes are not lost)
 int sentState = -1;   // last state / alert threshold uploaded (-1 = force next upload)
 int sentAlert = -1;
+int sentMode = -2;
+bool sentOnline = false;
+unsigned long sentEvents = 0;
 
-static const char DASH_HTML[] = R"rawliteral(
-<!DOCTYPE html>
-<html lang="th">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Deci-Boo! Dashboard</title>
-<style>
-  body { font-family: system-ui, sans-serif; background:#0f172a; color:#e2e8f0; margin:0; padding:20px; display:flex; justify-content:center; }
-  .card { width:100%; max-width:440px; background:#1e293b; border-radius:16px; padding:22px; box-shadow:0 10px 30px rgba(0,0,0,.35); }
-  .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
-  h1 { font-size:20px; margin:0; }
-  .pill { font-size:12px; padding:4px 10px; border-radius:999px; background:#334155; }
-  .pill.ok { background:#14532d; color:#86efac; }
-  .pill.err { background:#7f1d1d; color:#fca5a5; }
-  .status { text-align:center; padding:22px; border-radius:12px; font-size:24px; font-weight:700; margin-bottom:18px; transition:.2s; }
-  .s0 { background:#14532d; color:#4ade80; border:2px solid #22c55e; }
-  .s1 { background:#713f12; color:#fde047; border:2px solid #eab308; }
-  .s2 { background:#7f1d1d; color:#fca5a5; border:2px solid #ef4444; animation:blink .5s infinite; }
-  @keyframes blink { 50% { opacity:.45; } }
-  .row { display:flex; justify-content:space-between; margin:8px 0; font-size:15px; }
-  .bar-bg { height:14px; background:#0f172a; border-radius:999px; overflow:hidden; margin:10px 0 18px; }
-  .bar { height:100%; width:0%; background:#38bdf8; transition:width .15s; }
-  .ctrl { border-top:1px solid #334155; padding-top:16px; }
-  input[type=range] { width:100%; margin:10px 0; }
-  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
-  button { flex:1; min-width:70px; padding:9px; border:0; border-radius:8px; background:#3b82f6; color:#fff; font-weight:600; cursor:pointer; }
-  button.preset { background:#334155; }
-  button:hover { opacity:.9; }
-</style>
-</head>
-<body>
-<div class="card">
-  <div class="top">
-    <h1>Deci-Boo!</h1>
-    <span id="conn" class="pill err">STM32 Offline</span>
-  </div>
-
-  <div id="badge" class="status s0">QUIET (GREEN)</div>
-
-  <div class="row"><span>Sound Amp (ADC)</span><strong id="amp">0</strong></div>
-  <div class="bar-bg"><div id="bar" class="bar"></div></div>
-
-  <div class="row"><span>Warn Threshold (Yellow)</span><strong id="warn">200</strong></div>
-  <div class="row"><span>Alert Threshold (Red)</span><strong id="alert">400</strong></div>
-
-  <div class="ctrl">
-    <div class="row"><span>Set Alert Threshold</span><strong id="sliderVal">400</strong></div>
-    <input id="slider" type="range" min="100" max="3000" step="25" value="400">
-    <button onclick="sendTh(slider.value)">Apply to STM32</button>
-    <div class="btns">
-      <button class="preset" onclick="setPreset(400)">400</button>
-      <button class="preset" onclick="setPreset(1000)">1000</button>
-      <button class="preset" onclick="setPreset(1500)">1500</button>
-      <button class="preset" onclick="setPreset(2000)">2000</button>
-    </div>
-  </div>
-</div>
-
-<script>
-const slider = document.getElementById('slider');
-const sliderVal = document.getElementById('sliderVal');
-let lockSliderUntil = 0;
-
-slider.oninput = () => {
-  lockSliderUntil = Date.now() + 5000;
-  sliderVal.textContent = slider.value;
-};
-
-function setPreset(v) {
-  slider.value = v;
-  sliderVal.textContent = v;
-  sendTh(v);
+bool stmOnline() {
+  return lastStmMs != 0 && millis() - lastStmMs < 3000UL;
 }
 
-async function sendTh(v) {
-  lockSliderUntil = Date.now() + 2500;
-  await fetch('/api/set?th=' + encodeURIComponent(v));
+bool validMatchId(const String &id) {
+  if (id.length() != 32) return false;
+  for (size_t i = 0; i < id.length(); ++i) {
+    char ch = id[i];
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  }
+  return true;
 }
-
-async function poll() {
-  try {
-    const r = await fetch('/api/status');
-    const d = await r.json();
-    const conn = document.getElementById('conn');
-    conn.textContent = d.online ? 'STM32 Online' : 'Waiting STM32...';
-    conn.className = 'pill ' + (d.online ? 'ok' : 'err');
-
-    document.getElementById('amp').textContent = d.amp;
-    document.getElementById('warn').textContent = d.warn;
-    document.getElementById('alert').textContent = d.alert;
-    document.getElementById('bar').style.width = Math.min(100, (d.amp / 4095) * 100) + '%';
-
-    if (Date.now() > lockSliderUntil) {
-      slider.value = d.alert;
-      sliderVal.textContent = d.alert;
-    }
-
-    const b = document.getElementById('badge');
-    if (d.state === 0) { b.textContent = 'QUIET (GREEN)'; b.className = 'status s0'; }
-    else if (d.state === 1) { b.textContent = 'LOUD (YELLOW)'; b.className = 'status s1'; }
-    else { b.textContent = 'ALERT! (RED BLINK)'; b.className = 'status s2'; }
-  } catch (e) {}
-}
-setInterval(poll, 400);
-poll();
-</script>
-</body>
-</html>
-)rawliteral";
 
 void handleRoot() {
   server.send_P(200, "text/html; charset=utf-8", GAME_HTML);
 }
 
 void handleDash() {
-  server.send(200, "text/html; charset=utf-8", DASH_HTML);
+  server.sendHeader("Location", "/");
+  server.send(302);
 }
 
 void handleStatus() {
-  bool online = (lastStmMs > 0) && ((millis() - lastStmMs) < 3000UL);
-  char json[256];
+  bool online = stmOnline();
+  char events[12] = "null";
+  if (online && latestMode >= 0) snprintf(events, sizeof(events), "%lu", noiseEvents);
+  bool ownsGame = !gameSession.isEmpty() && server.arg("match") == gameSession;
+  char json[384];
   snprintf(json, sizeof(json),
            "{\"online\":%s,\"amp\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+           "\"mode\":%s,\"noise_events\":%s,\"ownsGame\":%s,"
            "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,\"btnSeq\":%d}",
            online ? "true" : "false", latestAmp, latestWarn, latestAlert, latestState,
+           !online || latestMode < 0 ? "null" : latestMode == 1 ? "1" : "0",
+           events, ownsGame ? "true" : "false",
            roarSeq, roarPeak, roarHold, roarPass, btnSeq);
+  server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
+}
+
+bool monitorThresholdAvailable() {
+  return stmOnline() && latestMode != 1 && gameSession.isEmpty();
 }
 
 void handleSet() {
   if (!server.hasArg("th")) {
     server.send(400, "application/json", "{\"ok\":false}");
+    return;
+  }
+  if (!monitorThresholdAvailable()) {
+    server.send(stmOnline() ? 409 : 503, "application/json", "{\"ok\":false}");
     return;
   }
   int th = server.arg("th").toInt();
@@ -207,7 +133,8 @@ bool isAllowedCmd(const String &c) {
     char ch = c[i];
     if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ',' || ch == '_')) return false;
   }
-  return c.startsWith("SET_TH,") || c.startsWith("GAME,") || c.startsWith("LED,") ||
+  return c.startsWith("SET_TH,") || c == "GAME,0" || c == "GAME,1" ||
+         c == "GAME,KEEP" || c.startsWith("LED,") ||
          c.startsWith("ROAR,") || c == "ROAR_STOP" || c == "PING";
 }
 
@@ -217,6 +144,26 @@ void handleCmd() {
   if (!isAllowedCmd(c)) {
     server.send(400, "application/json", "{\"ok\":false}");
     return;
+  }
+  if (!stmOnline() && c != "PING") {
+    server.send(503, "application/json", "{\"ok\":false}");
+    return;
+  }
+  if (c.startsWith("SET_TH,")) {
+    if (!monitorThresholdAvailable()) {
+      server.send(409, "application/json", "{\"ok\":false}");
+      return;
+    }
+  } else if (c != "PING") {
+    String match = server.arg("match");
+    if ((!match.isEmpty() && !validMatchId(match)) ||
+        (!gameSession.isEmpty() && match != gameSession) ||
+        (c == "GAME,1" && !match.isEmpty() && gameSession.isEmpty() && latestMode != 0)) {
+      server.send(409, "application/json", "{\"ok\":false}");
+      return;
+    }
+    if (c == "GAME,1" && !match.isEmpty()) gameSession = match;
+    if (!gameSession.isEmpty()) lastGameRequestMs = millis();
   }
   Serial1.print(c);
   Serial1.print('\n');
@@ -256,6 +203,7 @@ void onMqttMessage(char *topic, byte *payload, unsigned int len) {
     Serial.println("[NETPIE] ignored (only \"SET_TH,<n>\" is allowed)");
     return;
   }
+  if (!monitorThresholdAvailable()) return;
   if (th < 100) th = 100;
   if (th > 4000) th = 4000;
   Serial1.print("SET_TH,");
@@ -269,18 +217,33 @@ void netpiePublishShadow() {
   if (lastStmMs == 0) return;  // nothing received from STM32 yet
   unsigned long now = millis();
   unsigned long gap = now - lastShadowMs;
-  bool changed = (latestState != sentState) || (latestAlert != sentAlert);
-  if (gap < NETPIE_SHADOW_PERIOD_MS && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
+  bool online = stmOnline();
+  bool monitoring = online && latestMode == 0;
+  bool changed = latestMode != sentMode || online != sentOnline ||
+                 (monitoring && (latestState != sentState || latestAlert != sentAlert ||
+                                 noiseEvents != sentEvents));
+  if (gap < NETPIE_MIN_GAP_MS ||
+      (!changed && (!monitoring || gap < NETPIE_SHADOW_PERIOD_MS))) return;
 
-  bool stmOnline = (now - lastStmMs) < 3000UL;
-  char json[160];
-  snprintf(json, sizeof(json),
-           "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,\"stm\":%d}}",
-           latestAmp, cloudPeak, latestWarn, latestAlert, latestState, stmOnline ? 1 : 0);
+  char json[256];
+  if (monitoring) {
+    snprintf(json, sizeof(json),
+             "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+             "\"stm\":1,\"mode\":0,\"monitor_active\":1,\"noise_events\":%lu}}",
+             latestAmp, cloudPeak, latestWarn, latestAlert, latestState, noiseEvents);
+  } else {
+    snprintf(json, sizeof(json),
+             "{\"data\":{\"stm\":%d,\"mode\":%d,\"monitor_active\":0,\"noise_events\":%lu},"
+             "\"store\":false,\"trigger\":false}",
+             online ? 1 : 0, latestMode, noiseEvents);
+  }
   if (mqtt.publish("@shadow/data/update", json)) {
     lastShadowMs = now;
     sentState = latestState;
     sentAlert = latestAlert;
+    sentMode = latestMode;
+    sentOnline = online;
+    sentEvents = noiseEvents;
     cloudPeak = 0;
   }
 }
@@ -299,7 +262,7 @@ void netpieLoop() {
     Serial.println("OK");
     mqtt.subscribe(NETPIE_TOPIC_PRIVATE_CMD);
     mqtt.subscribe(NETPIE_TOPIC_MSG_CMD);
-    sentState = -1;  // upload a fresh shadow right after (re)connecting
+    sentMode = -2;  // force a fresh status after (re)connecting
   }
   mqtt.loop();
   netpiePublishShadow();
@@ -336,14 +299,21 @@ void loop() {
         Serial.println(stmLine);
 
         if (stmLine.startsWith("STAT,")) {
-          int amp, warnTh, alertTh, state;
-          if (sscanf(stmLine.c_str(), "STAT,%d,%d,%d,%d", &amp, &warnTh, &alertTh, &state) == 4) {
+          int amp, warnTh, alertTh, state, mode = -1;
+          unsigned long events = 0;
+          int parsed = sscanf(stmLine.c_str(), "STAT,%d,%d,%d,%d,%d,%lu",
+                              &amp, &warnTh, &alertTh, &state, &mode, &events);
+          if (parsed == 4 || (parsed == 6 && (mode == 0 || mode == 1))) {
+            if (latestMode == 1 && mode != 1) gameSession = "";
             latestAmp   = amp;
             latestWarn  = warnTh;
             latestAlert = alertTh;
             latestState = state;
+            latestMode  = mode;
+            noiseEvents = events;
             lastStmMs   = millis();
-            if (amp > cloudPeak) cloudPeak = amp;
+            if (mode == 0) cloudPeak = max(cloudPeak, amp);
+            else cloudPeak = 0;
           }
         } else if (stmLine.startsWith("RES,")) {
           int peak, hold, pass;
@@ -355,6 +325,8 @@ void loop() {
           }
         } else if (stmLine == "BTN") {
           btnSeq++;
+        } else if (stmLine == "ACK,GAME,0") {
+          gameSession = "";
         }
       }
       stmLine = "";
@@ -377,6 +349,7 @@ void loop() {
     }
   }
 
+  if (!gameSession.isEmpty() && millis() - lastGameRequestMs >= GAME_SESSION_MS) gameSession = "";
   server.handleClient();
   netpieLoop();
 
