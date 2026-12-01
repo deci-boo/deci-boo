@@ -239,10 +239,28 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   border-color: var(--amber);
 }
 #monitorView {
+  --monitor-color: var(--mute);
   width: calc(100% - 32px);
   max-width: 720px;
   margin: 16px auto;
   padding: 20px;
+}
+#monitorView[data-level="quiet"] { --monitor-color: var(--p1); }
+#monitorView[data-level="warn"] { --monitor-color: var(--amber); }
+#monitorView[data-level="alert"] { --monitor-color: var(--p2); }
+.monitor-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--monitor-color);
+  font-weight: 700;
+}
+.monitor-status::before {
+  content: "";
+  flex: 0 0 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .monitor-values {
   display: flex;
@@ -257,7 +275,28 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 }
 #monitorMeter {
   width: 100%;
-  accent-color: var(--p1);
+  accent-color: var(--monitor-color);
+}
+.monitor-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.monitor-legend > div {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.monitor-legend dt { font-weight: 700; }
+.monitor-legend dd { margin: 2px 0 0; color: var(--ink); }
+.monitor-legend .quiet { color: var(--p1); }
+.monitor-legend .warn { color: var(--amber); }
+.monitor-legend .alert { color: var(--p2); }
+.monitor-legend-note {
+  margin: 8px 0 0;
+  color: var(--mute);
+  font-size: 0.85rem;
 }
 #monitorForm {
   display: flex;
@@ -308,8 +347,14 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 
 <section id="monitorView" class="card">
   <h2 class="title">ระดับเสียง</h2>
-  <p id="monitorStatus">รอ STM32…</p>
+  <p id="monitorStatus" class="monitor-status" role="status">รอ STM32…</p>
   <progress id="monitorMeter" value="0" max="4095" aria-label="ระดับเสียง"></progress>
+  <dl class="monitor-legend" aria-label="ช่วงระดับเสียงของไฟ KY-009">
+    <div class="quiet"><dt>เขียว</dt><dd id="quietRange">—</dd></div>
+    <div class="warn"><dt>เหลือง</dt><dd id="warnRange">—</dd></div>
+    <div class="alert"><dt>แดงกะพริบ</dt><dd id="alertRange">—</dd></div>
+  </dl>
+  <p class="monitor-legend-note">สีแสดงตามสถานะของบอร์ดและอาจค้างสั้น ๆ หลังเสียงเบาลง</p>
   <dl class="monitor-values">
     <div><dt>ระดับเสียง (ADC)</dt><dd id="monitorAmp">—</dd></div>
     <div><dt>เกณฑ์เริ่มเตือน</dt><dd id="monitorWarn">—</dd></div>
@@ -624,6 +669,11 @@ async function loadLeaderboard() {
 
 const monitorTarget = $('#monitorTarget');
 const monitorRange = $('#monitorRange');
+const monitorLevels = [
+  { key: 'quiet', label: 'เขียว · เงียบ' },
+  { key: 'warn', label: 'เหลือง · เริ่มเตือน' },
+  { key: 'alert', label: 'แดงกะพริบ · แจ้งเตือน' },
+];
 let monitorEdited = false;
 function editMonitorThreshold(source, target) {
   monitorEdited = true;
@@ -637,9 +687,15 @@ function renderMonitor(status) {
   const online = Boolean(status?.online);
   const paused = status?.mode === 1 || Boolean(S.matchId);
   const live = online && !paused;
-  const labels = ['เงียบ', 'เริ่มดัง', 'เสียงถึงเกณฑ์'];
-  $('#monitorStatus').textContent = !online ? 'รอ STM32…'
-    : paused ? 'พักระหว่างเล่นเกม' : labels[status.state] ?? 'รอข้อมูล';
+  const level = live ? monitorLevels[status.state] : null;
+  const indicator = $('#monitorStatus');
+  const message = !online ? 'รอ STM32…'
+    : paused ? 'พักระหว่างเล่นเกม' : level?.label ?? 'รอข้อมูล';
+  $('#monitorView').dataset.level = level?.key ?? 'inactive';
+  if (indicator.textContent !== message) indicator.textContent = message;
+  $('#quietRange').textContent = online ? `ต่ำกว่า ${status.warn}` : '—';
+  $('#warnRange').textContent = online ? `${status.warn}–${status.alert - 1}` : '—';
+  $('#alertRange').textContent = online ? `${status.alert} ขึ้นไป` : '—';
   $('#monitorAmp').textContent = live ? status.amp : '—';
   $('#monitorWarn').textContent = online ? status.warn : '—';
   $('#monitorAlert').textContent = online ? status.alert : '—';
