@@ -284,6 +284,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <div><dt>ระดับเสียง (ADC)</dt><dd id="monitorAmp">—</dd></div>
     <div><dt>เกณฑ์เริ่มเตือน</dt><dd id="monitorWarn">—</dd></div>
     <div><dt>เกณฑ์เสียงดัง</dt><dd id="monitorAlert">—</dd></div>
+    <div><dt>เหตุเสียงตั้งแต่เปิดบอร์ด</dt><dd id="monitorEvents">—</dd></div>
   </dl>
   <form id="monitorForm">
     <label for="monitorTarget">ตั้งเกณฑ์เสียงดัง</label>
@@ -318,6 +319,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   </div>
   <button class="big-btn" id="startGame" disabled>เริ่มเกม!</button>
   <p class="hint" id="selConn"></p>
+  <p class="hint" id="gameFeedback" role="status"></p>
 </section>
 
 <!-- ======================= GAME ======================= -->
@@ -359,7 +361,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
       <div class="presets" id="presets">
         <button data-v="1000">1000</button><button data-v="2000">2000</button><button data-v="2800">2800</button><button data-v="3500">3500</button>
       </div>
-      <div class="hint">ตั้งสูง = คะแนนฐานเยอะ แต่เสี่ยงคำรามไม่ถึง · หมุน KY-040 ปรับได้เหมือนกัน</div>
+      <div class="hint">ตั้งสูงได้คะแนนฐานมากขึ้น และต้องคำรามดังขึ้น</div>
     </div>
     <div class="card">
       <h3>เสียงสด (KY-037 peak-to-peak)</h3>
@@ -510,11 +512,13 @@ function pose(el, p) { el.classList.toggle('roar', p === 'roar'); el.classList.t
    ========================================================= */
 const $ = s => document.querySelector(s);
 const MIN_HOLD = 200, ROW_MAX = 500, TH_MIN = 100, TH_MAX = 4000;
+const KEEP_GAME_MS = 5000;
 const S = {
   esp: false, online: false, forceSim: /[?&]sim=1/.test(location.search),
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
   rounds: 3, roarMs: 3000, turn: 0, scores: [[], []], phase: 'select',
-  th: 2000, thHoldUntil: 0, btnSeq: null, roarSeq: null,
+  th: 2000, mode: null, matchId: null, startDeadline: 0, keepAt: 0,
+  btnSeq: null, roarSeq: null,
   roar: null, timers: [], simHeld: false, simAmp: 12, mic: null,
 };
 const cur = () => S.turn % 2, rnd = () => Math.floor(S.turn / 2);
@@ -526,9 +530,25 @@ const clearTimers = () => { S.timers.forEach(clearTimeout); S.timers = []; };
 /* =========================================================
    Hardware link (ESP32 /api/*)  — falls back to simulation
    ========================================================= */
-function sendCmd(c) {
-  if (!S.online) return;
-  fetch('/api/cmd?c=' + encodeURIComponent(c), { cache: 'no-store' }).catch(() => {});
+async function sendCmd(command, match = S.matchId) {
+  if (!match || S.forceSim) return false;
+  const params = new URLSearchParams({ c: command, match });
+  try {
+    const response = await fetch('/api/cmd?' + params, { cache: 'no-store', keepalive: command === 'GAME,0' });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function canStartGame() {
+  return S.forceSim || (S.online && S.mode === 0 && !S.matchId);
+}
+
+function releaseGame() {
+  const match = S.matchId;
+  S.matchId = null;
+  if (match) sendCmd('GAME,0', match);
 }
 
 function showView(view) {
@@ -541,14 +561,15 @@ function showView(view) {
 
 function renderMonitor(status) {
   const online = Boolean(status?.online);
-  const paused = S.phase !== 'select';
+  const paused = status?.mode === 1 || Boolean(S.matchId);
   const live = online && !paused;
   const labels = ['เงียบ', 'เริ่มดัง', 'เสียงถึงเกณฑ์'];
   $('#monitorStatus').textContent = !online ? 'รอ STM32…'
-    : paused ? 'พักระหว่างเล่นเกมในหน้านี้' : labels[status.state] ?? 'รอข้อมูล';
+    : paused ? 'พักระหว่างเล่นเกม' : labels[status.state] ?? 'รอข้อมูล';
   $('#monitorAmp').textContent = live ? status.amp : '—';
   $('#monitorWarn').textContent = online ? status.warn : '—';
   $('#monitorAlert').textContent = online ? status.alert : '—';
+  $('#monitorEvents').textContent = online ? status.noise_events ?? '—' : '—';
   $('#monitorMeter').value = live ? status.amp : 0;
   $('#monitorTarget').disabled = !live;
   $('#monitorApply').disabled = !live;
@@ -558,7 +579,7 @@ $('#tabMonitor').addEventListener('click', () => showView('monitor'));
 $('#tabGame').addEventListener('click', () => showView('game'));
 $('#monitorForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!S.online || S.phase !== 'select') return;
+  if (!S.online || S.mode === 1 || S.matchId) return;
 
   const feedback = $('#monitorFeedback');
   const threshold = $('#monitorTarget').value;
@@ -573,40 +594,68 @@ $('#monitorForm').addEventListener('submit', async event => {
 async function poll() {
   if (!S.forceSim) {
     try {
-      const r = await fetch('/api/status', { cache: 'no-store' });
+      const match = S.matchId;
+      const query = match ? '?' + new URLSearchParams({ match }) : '';
+      const r = await fetch('/api/status' + query, { cache: 'no-store' });
+      if (!r.ok) throw new Error('Status unavailable');
       const d = await r.json();
+      S.mode = d.mode ?? null;
       S.esp = true; setOnline(!!d.online);
       if (d.online) {
         onSample(d.amp);
-        if (S.phase === 'ready' && Date.now() > S.thHoldUntil && d.alert !== S.th) setTh(d.alert, false);
-        if (S.btnSeq !== null && d.btnSeq !== S.btnSeq) onHwButton();
+        const buttonPressed = S.btnSeq !== null && d.btnSeq !== S.btnSeq;
+        const roarFinished = S.roarSeq !== null && d.roarSeq !== S.roarSeq;
         S.btnSeq = d.btnSeq;
-        if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: 'STM32' });
         S.roarSeq = d.roarSeq;
+
+        if (match && match === S.matchId) {
+          if (d.mode === 1 && d.ownsGame) {
+            if (S.phase === 'starting') {
+              enterReady();
+            } else {
+              if (buttonPressed) onHwButton();
+              if (roarFinished) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: 'STM32' });
+            }
+            const now = Date.now();
+            if (now - S.keepAt >= KEEP_GAME_MS) {
+              S.keepAt = now;
+              sendCmd('GAME,KEEP', match);
+            }
+          } else if (S.phase !== 'starting') {
+            toSelect();
+            $('#gameFeedback').textContent = 'บอร์ดออกจากโหมดเกมแล้ว กรุณาเริ่มแมตช์ใหม่';
+          }
+        }
       }
       renderMonitor(d);
     } catch (e) {
       S.esp = false;
+      S.mode = null;
       setOnline(false);
       renderMonitor(null);
+    }
+    if (S.phase === 'starting' && Date.now() >= S.startDeadline) {
+      toSelect();
+      $('#gameFeedback').textContent = 'หมดเวลารอ STM32 เข้าโหมดเกม';
     }
   }
   setTimeout(poll, S.esp ? 110 : 2500);
 }
 function setOnline(v) {
-  const was = S.online; S.online = v && !S.forceSim;
+  S.online = v && !S.forceSim;
   const c = $('#conn'), sim = S.forceSim;
   c.textContent = S.online ? 'STM32 Online' : sim ? 'โหมดจำลอง (?sim=1)' : (S.esp ? 'รอ STM32… (เช็คสาย UART/GND)' : 'ไม่เจอ ESP32');
   c.className = 'pill ' + (S.online ? 'ok' : 'sim');
-  $('#selConn').textContent = S.online ? 'เชื่อมต่อบอร์ดแล้ว ✓ ใช้เสียงจาก KY-037'
-    : sim ? 'โหมดจำลองสำหรับนักพัฒนา: SPACE ค้าง = ค่าสุ่มแทนเสียง, Enter = ปุ่ม KY-040'
-    : 'รอเชื่อมต่อ STM32… ต้องต่อบอร์ดก่อนถึงจะเริ่มเกมได้';
+  $('#selConn').textContent = sim ? 'โหมดจำลองสำหรับนักพัฒนา: SPACE ค้าง = ค่าสุ่มแทนเสียง, Enter = ปุ่ม KY-040'
+    : !S.online ? 'รอเชื่อมต่อ STM32…'
+    : S.mode === null ? 'กรุณาอัปเดตเฟิร์มแวร์ STM32 ให้รองรับโหมดเกม'
+    : S.mode === 1 ? 'บอร์ดกำลังเล่นเกมอยู่' : 'เชื่อมต่อบอร์ดแล้ว ✓ ใช้เสียงจาก KY-037';
   $('#simRoar').classList.toggle('hidden', !sim);
   $('#goHint').textContent = S.online ? 'หรือกดปุ่มบน KY-040 · คำรามใส่ไมค์ KY-037'
     : sim ? 'Enter = ปุ่ม KY-040 · SPACE ค้าง = ค่าสุ่มแทนเสียง' : 'บอร์ดหลุด — รอ STM32 กลับมา';
-  if (S.phase === 'ready') $('#go').disabled = !(S.online || sim);
+  if (S.phase === 'ready') $('#go').disabled = !(sim || (S.online && S.mode === 1));
+  if (S.phase === 'over') $('#again').disabled = !canStartGame();
   if (S.phase === 'select') refreshSelect();
-  if (S.online && !was && S.phase !== 'select') { sendCmd('GAME,1'); pushTh(); syncLed(); }
 }
 
 /* Dev-only simulation (open with ?sim=1): random fake amplitude while SPACE is held.
@@ -638,24 +687,19 @@ function onSample(a) {
 /* =========================================================
    Threshold
    ========================================================= */
-let thTimer = 0;
-function setTh(v, fromUser) {
+function setTh(v) {
   v = Math.max(TH_MIN, Math.min(TH_MAX, Math.round(v / 25) * 25));
   S.th = v; $('#th').value = v; $('#thv').textContent = v;
   $('#mth').style.left = (v / 4095 * 100) + '%';
-  if (fromUser) { clearTimeout(thTimer); thTimer = setTimeout(pushTh, 120); S.thHoldUntil = Date.now() + 1500; }
 }
-function pushTh() { S.thHoldUntil = Date.now() + 1200; sendCmd('SET_TH,' + S.th); }
-$('#th').addEventListener('input', e => setTh(+e.target.value, true));
-$('#presets').addEventListener('click', e => { if (e.target.dataset.v) setTh(+e.target.dataset.v, true); });
+$('#th').addEventListener('input', e => setTh(+e.target.value));
+$('#presets').addEventListener('click', e => { if (e.target.dataset.v) setTh(+e.target.dataset.v); });
 function lockTh(lock) { $('#th').disabled = lock; $('#presets').querySelectorAll('button').forEach(b => b.disabled = lock); }
 
 /* =========================================================
    Lamps (mirrored on the KY-009 via LED,* commands)
    ========================================================= */
-let ledMode = 'OFF';
 function lamps(mode) {
-  ledMode = mode;
   const g = $('#lampG'), y = $('#lampY'), r = $('#lampR');
   [g, y, r].forEach(l => l.classList.remove('on', 'fade', 'blink'));
   if (mode === 'Y') y.classList.add('on');
@@ -663,7 +707,6 @@ function lamps(mode) {
   if (mode === 'G') g.classList.add('on');
   if (mode === 'R') r.classList.add('on', 'blink');
 }
-function syncLed() { if (ledMode !== 'F') sendCmd('LED,' + ledMode); }
 
 /* =========================================================
    Board rendering
@@ -735,9 +778,9 @@ function enterReady() {
   render();
 }
 function startTurn() {
-  if (S.phase !== 'ready') return;
+  if (S.phase !== 'ready' || (!S.forceSim && (!S.online || S.mode !== 1))) return;
   S.phase = 'countdown'; lockTh(true); $('#go').disabled = true;
-  pushTh(); lamps('F'); sendCmd('LED,F');
+  lamps('F'); sendCmd('LED,F');
   [3, 2, 1].forEach((n, i) => later(() => big(String(n), `${pname(cur())} · threshold ${S.th}`), i * 1000));
   later(beginRoar, 3000);
 }
@@ -779,7 +822,8 @@ function nextTurn() {
   enterReady();
 }
 function endGame() {
-  S.phase = 'over'; hideBig(); lamps('OFF'); sendCmd('LED,OFF'); render();
+  S.phase = 'over'; hideBig(); lamps('OFF'); releaseGame(); render();
+  $('#again').disabled = !canStartGame();
   const t = [total(0), total(1)];
   const w = t[0] === t[1] ? -1 : (t[0] > t[1] ? 0 : 1);
   if (w >= 0) {
@@ -787,7 +831,6 @@ function endGame() {
     pose($('#spr' + w), 'roar'); pose($('#spr' + (1 - w)), 'sad');
     $('#winTitle').textContent = `${pname(w)} ชนะ!`;
     $('#winSub').textContent = `${mon(S.players[w].m).name} ${t[w]} : ${t[1 - w]} ${mon(S.players[1 - w].m).name}`;
-    if (S.online) sendCmd('LED,G');
   } else {
     $('#sprWin').innerHTML = ''; $('#winTitle').textContent = 'เสมอ!'; $('#winSub').textContent = `${t[0]} : ${t[1]}`;
   }
@@ -797,8 +840,12 @@ function onHwButton() {
   if (S.phase === 'ready') startTurn();
   else if (S.phase === 'over') newGame();
 }
-function newGame() {
+async function newGame() {
+  if (!canStartGame() || S.phase === 'starting') return;
   clearTimers(); $('#end').classList.add('hidden');
+  $('#select').classList.add('hidden');
+  $('#game').classList.remove('hidden');
+  $('#gameFeedback').textContent = '';
   S.turn = 0; S.scores = [[], []];
   for (const p of [0, 1]) {
     sprite($('#spr' + p), S.players[p].m);
@@ -806,8 +853,26 @@ function newGame() {
     $('#sname' + p).textContent = mon(S.players[p].m).name;
   }
   $('#lastRes').textContent = 'ยังไม่มีผล';
-  sendCmd('GAME,1'); pushTh();
-  enterReady();
+  if (S.forceSim) {
+    enterReady();
+    return;
+  }
+  S.matchId = Array.from(crypto.getRandomValues(new Uint32Array(4)),
+    value => value.toString(16).padStart(8, '0')).join('');
+  const match = S.matchId;
+  S.phase = 'starting';
+  S.startDeadline = Date.now() + 8000;
+  S.keepAt = Date.now();
+  $('#go').disabled = true;
+  $('#go').textContent = 'กำลังเข้าโหมดเกม…';
+  lockTh(true);
+  lamps('OFF');
+  big('…', 'กำลังรอ STM32');
+  render();
+  if (!await sendCmd('GAME,1', match) && S.matchId === match && S.phase === 'starting') {
+    toSelect();
+    $('#gameFeedback').textContent = 'เริ่มเกมไม่ได้ กรุณาเช็กการเชื่อมต่อแล้วลองอีกครั้ง';
+  }
 }
 
 /* =========================================================
@@ -850,19 +915,18 @@ function refreshSelect() {
   pp.textContent = turn < 0 ? 'พร้อมแล้ว! กดเริ่มเกม' : `PLAYER ${turn + 1} เลือกตัวละคร`;
   pp.style.color = turn === 0 ? 'var(--p1)' : turn === 1 ? 'var(--p2)' : 'var(--amber)';
   $('#repick').classList.toggle('hidden', !S.players[0].m);
-  $('#startGame').disabled = !(turn < 0 && (S.online || S.forceSim));
+  $('#startGame').disabled = !(turn < 0 && canStartGame());
 }
 $('#startGame').addEventListener('click', () => {
   S.players[0].name = $('#pn0').value.trim(); S.players[1].name = $('#pn1').value.trim();
   S.rounds = +$('#optRounds').value; S.roarMs = +$('#optRoar').value;
-  $('#select').classList.add('hidden'); $('#game').classList.remove('hidden');
   buildRows(); newGame();
 });
 function toSelect() {
   clearTimers();
   S.phase = 'select';
   lamps('OFF');
-  sendCmd('GAME,0');
+  releaseGame();
   $('#end').classList.add('hidden'); $('#game').classList.add('hidden'); $('#select').classList.remove('hidden');
 }
 $('#quit').addEventListener('click', toSelect);
@@ -881,7 +945,7 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { if (e.code === 'Space') S.simHeld = false; });
 
 if (S.forceSim) showView('game');
-buildSelect(); setTh(S.th, false); setOnline(false); poll();
+buildSelect(); setTh(S.th); setOnline(false); poll();
 </script>
 </body>
 </html>
