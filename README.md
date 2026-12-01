@@ -5,7 +5,7 @@
 ## Overview
 
 - **`KY-037` (Microphone Sensor):** Samples ambient sound / scream level via Analog (`PA0` / `ADC1_IN0` peak-to-peak) and Digital threshold (`PA1`).
-- **`KY-040` (Rotary Encoder + Switch)** uses `PA6`/`PA7` to adjust the monitoring threshold. The button on `PA8` resets that threshold in monitoring mode and starts a turn in game mode.
+- **`KY-040` (Rotary Encoder + Switch)** uses `PA6`/`PA7` to adjust the monitoring threshold or the threshold before an unranked turn. The button on `PA8` resets the monitoring threshold or starts a game turn.
 - **`KY-009` (RGB SMD LED):** Displays 3-tier Green → Yellow → Blinking Red indicator via `TIM4` Hardware PWM (`PB6`, `PB8`, `PB9` with 220–330 Ω resistors).
 - **`ESP32-S3` Wi-Fi Bridge:** Bidirectional UART (`USART1` ↔ `Serial1`) hosting a real-time Web Dashboard & threshold control over Wi-Fi.
 
@@ -53,7 +53,7 @@ Each message ends with `\n`.
 | ESP32 → STM32 | `SET_TH,<th>` | Set the monitoring threshold while monitoring |
 | ESP32 → STM32 | `LED,Y` / `LED,F` / `LED,G` / `LED,R` / `LED,OFF` | Set the game LED |
 | ESP32 → STM32 | `ROAR,<th>,<ms>` | Start a roar window with its own threshold |
-| STM32 → ESP32 | `STAT,<amp>,<warn>,<alert>,<state>,<mode>,<noise_events>` | Mode 0 is monitoring and mode 1 is playing |
+| STM32 → ESP32 | `STAT,<amp>,<warn>,<alert>,<state>,<mode>,<noise_events>,<game_encoder_steps>` | Mode 0 is monitoring and mode 1 is playing. The encoder field is a wrapping count of game dial steps. |
 | STM32 → ESP32 | `RES,<peak>,<hold_ms>,<pass>` / `BTN` | Roar result or KY-040 game button press |
 
 ### NETPIE Dashboard

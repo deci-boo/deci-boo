@@ -198,6 +198,7 @@ int main(void)
     uint8_t   game_mode = 0;          /* 0 = Focus monitor, 1 = Web game */
     uint8_t sample_game_mode = 0;
     uint32_t last_game_contact_ms = 0;
+    uint32_t game_encoder_steps = 0;
     GameLed_t game_led = GLED_OFF;
     uint32_t  game_led_t0 = 0;
     uint8_t   roar_active = 0;
@@ -220,6 +221,7 @@ int main(void)
 	      }
 	      if (sample_game_mode && !game_mode)
 	      {
+	        enc_accum = 0;
 	        alert_until_ms = now;
 	        warn_until_ms = now;
 	        state = FOCUS_QUIET;
@@ -231,12 +233,21 @@ int main(void)
 	      uint16_t curr_enc_cnt = (uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
 	      int16_t enc_delta = (int16_t)(uint16_t)(curr_enc_cnt - prev_enc_cnt);
 	      prev_enc_cnt = curr_enc_cnt;
-	      if (!game_mode && enc_delta != 0)
+	      if (game_mode && (game_led != GLED_YELLOW || roar_active))
+	      {
+	        enc_accum = 0;
+	      }
+	      else if (enc_delta != 0)
 	      {
 	        enc_accum += enc_delta;
 	        int32_t detents = enc_accum / 2; /* จาก test_ky_040: 1 กิ๊ก = 2 counts */
 	        enc_accum %= 2;
-	        if (detents != 0)
+	        if (game_mode)
+	        {
+	          /* Keep dial movement separate from the monitoring threshold. */
+	          game_encoder_steps += (uint32_t)detents;
+	        }
+	        else if (detents != 0)
 	        {
 	          alert_threshold += detents * ENC_STEP_TH;
 	          if (alert_threshold < MIN_ALERT_TH) alert_threshold = MIN_ALERT_TH;
@@ -485,9 +496,10 @@ int main(void)
 	            last_esp_tx_ms = now;
 	            char esp_buf[64];
 	            int elen = snprintf(esp_buf, sizeof(esp_buf),
-	                                "STAT,%u,%ld,%ld,%d,%u,%lu\n",
+	                                "STAT,%u,%ld,%ld,%d,%u,%lu,%lu\n",
 	                                (unsigned)amp, (long)warn_threshold, (long)alert_threshold,
-	                                (int)state, (unsigned)game_mode, (unsigned long)noise_events);
+	                                (int)state, (unsigned)game_mode, (unsigned long)noise_events,
+	                                (unsigned long)game_encoder_steps);
 	            HAL_UART_Transmit(&huart1, (uint8_t *)esp_buf, (uint16_t)elen, 50);
 	          }
     /* USER CODE END WHILE */

@@ -364,7 +364,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
       <div class="presets" id="presets">
         <button data-v="1000">1000</button><button data-v="2000">2000</button><button data-v="2800">2800</button><button data-v="3500">3500</button>
       </div>
-      <div class="hint">ตั้งสูงได้คะแนนฐานมากขึ้น และต้องคำรามดังขึ้น</div>
+      <div class="hint" id="gameThresholdHint">ปรับเกณฑ์ก่อนเริ่มตา</div>
     </div>
     <div class="card">
       <h3>เสียงสด (KY-037 peak-to-peak)</h3>
@@ -524,7 +524,7 @@ const S = {
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
   rounds: 3, roarMs: 3000, ranked: false, turn: 0, scores: [[], []], phase: 'select',
   th: 2000, mode: null, matchId: null, startDeadline: 0, keepAt: 0,
-  btnSeq: null, roarSeq: null,
+  btnSeq: null, roarSeq: null, encoderSteps: null,
   roar: null, timers: [], simHeld: false, simAmp: 12, mic: null,
 };
 const cur = () => S.turn % 2, rnd = () => Math.floor(S.turn / 2);
@@ -584,6 +584,10 @@ async function loadLeaderboard() {
   }
 }
 
+const monitorTarget = $('#monitorTarget');
+let monitorEdited = false;
+monitorTarget.addEventListener('input', () => { monitorEdited = true; });
+
 function renderMonitor(status) {
   const online = Boolean(status?.online);
   const paused = status?.mode === 1 || Boolean(S.matchId);
@@ -596,7 +600,8 @@ function renderMonitor(status) {
   $('#monitorAlert').textContent = online ? status.alert : '—';
   $('#monitorEvents').textContent = online ? status.noise_events ?? '—' : '—';
   $('#monitorMeter').value = live ? status.amp : 0;
-  $('#monitorTarget').disabled = !live;
+  if (live && !monitorEdited) monitorTarget.value = status.alert;
+  monitorTarget.disabled = !live;
   $('#monitorApply').disabled = !live;
 }
 
@@ -610,9 +615,10 @@ $('#monitorForm').addEventListener('submit', async event => {
   if (!S.online || S.mode === 1 || S.matchId) return;
 
   const feedback = $('#monitorFeedback');
-  const threshold = $('#monitorTarget').value;
+  const threshold = monitorTarget.value;
   try {
     const response = await fetch('/api/set?th=' + encodeURIComponent(threshold), { cache: 'no-store' });
+    if (response.ok && monitorTarget.value === threshold) monitorEdited = false;
     feedback.textContent = response.ok ? 'ส่งคำสั่งแล้ว' : 'ส่งคำสั่งไม่สำเร็จ';
   } catch {
     feedback.textContent = 'ส่งคำสั่งไม่สำเร็จ';
@@ -629,6 +635,10 @@ async function poll() {
       const d = await r.json();
       S.mode = d.mode ?? null;
       S.esp = true; setOnline(!!d.online);
+      const steps = d.online ? d.game_encoder_steps ?? null : null;
+      // The STM32 reports a wrapping 32-bit counter, with two's-complement deltas.
+      const dialDelta = steps !== null && S.encoderSteps !== null ? (steps - S.encoderSteps) | 0 : 0;
+      S.encoderSteps = steps;
       if (d.online) {
         onSample(d.amp);
         const buttonPressed = S.btnSeq !== null && d.btnSeq !== S.btnSeq;
@@ -641,6 +651,9 @@ async function poll() {
             if (S.phase === 'starting') {
               enterReady();
             } else {
+              if (S.phase === 'ready' && !S.ranked && dialDelta) {
+                setTh(S.th + dialDelta * 25);
+              }
               if (buttonPressed) onHwButton();
               if (roarFinished) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: 'STM32' });
             }
@@ -659,6 +672,7 @@ async function poll() {
     } catch (e) {
       S.esp = false;
       S.mode = null;
+      S.encoderSteps = null;
       setOnline(false);
       renderMonitor(null);
     }
@@ -800,6 +814,9 @@ function showLast(sc, who, src) {
 function enterReady() {
   S.phase = 'ready'; S.roar = null;
   lamps('Y'); sendCmd('LED,Y'); lockTh(S.ranked);
+  $('#gameThresholdHint').textContent = S.ranked ? 'โหมดจัดอันดับใช้เกณฑ์คงที่ 2000'
+    : S.encoderSteps === null ? 'ปรับเกณฑ์บนเว็บก่อนเริ่มตา'
+    : 'หมุน KY-040 หรือปรับบนเว็บก่อนเริ่มตา';
   $('#go').disabled = !(S.online || S.forceSim); $('#mpk').style.opacity = 0; $('#pkv').textContent = '–'; $('#holdv').textContent = '–';
   [0, 1].forEach(i => pose($('#spr' + i), 'idle'));
   hideBig(); $('#go').textContent = `เริ่มตา ${pname(cur())}`;

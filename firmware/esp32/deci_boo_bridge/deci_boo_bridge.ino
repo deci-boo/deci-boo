@@ -20,6 +20,8 @@ int latestAlert = 400;
 int latestState = 0; // 0=QUIET, 1=WARN, 2=ALERT
 int latestMode = -1; // -1=legacy STAT, 0=monitor, 1=game
 unsigned long noiseEvents = 0;
+unsigned long gameEncoderSteps = 0;
+bool hasGameEncoderSteps = false;
 unsigned long lastStmMs = 0;
 String gameSession;
 unsigned long lastGameRequestMs = 0;
@@ -87,15 +89,17 @@ void handleStatus() {
   bool online = stmOnline();
   char events[12] = "null";
   if (online && latestMode >= 0) snprintf(events, sizeof(events), "%lu", noiseEvents);
+  char encoder[12] = "null";
+  if (online && hasGameEncoderSteps) snprintf(encoder, sizeof(encoder), "%lu", gameEncoderSteps);
   bool ownsGame = !gameSession.isEmpty() && server.arg("match") == gameSession;
   char json[384];
   snprintf(json, sizeof(json),
            "{\"online\":%s,\"amp\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
-           "\"mode\":%s,\"noise_events\":%s,\"ownsGame\":%s,"
+           "\"mode\":%s,\"noise_events\":%s,\"game_encoder_steps\":%s,\"ownsGame\":%s,"
            "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,\"btnSeq\":%d}",
            online ? "true" : "false", latestAmp, latestWarn, latestAlert, latestState,
            !online || latestMode < 0 ? "null" : latestMode == 1 ? "1" : "0",
-           events, ownsGame ? "true" : "false",
+           events, encoder, ownsGame ? "true" : "false",
            roarSeq, roarPeak, roarHold, roarPass, btnSeq);
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
@@ -394,10 +398,10 @@ void loop() {
 
         if (stmLine.startsWith("STAT,")) {
           int amp, warnTh, alertTh, state, mode = -1;
-          unsigned long events = 0;
-          int parsed = sscanf(stmLine.c_str(), "STAT,%d,%d,%d,%d,%d,%lu",
-                              &amp, &warnTh, &alertTh, &state, &mode, &events);
-          if (parsed == 4 || (parsed == 6 && (mode == 0 || mode == 1))) {
+          unsigned long events = 0, encoder = 0;
+          int parsed = sscanf(stmLine.c_str(), "STAT,%d,%d,%d,%d,%d,%lu,%lu",
+                              &amp, &warnTh, &alertTh, &state, &mode, &events, &encoder);
+          if (parsed == 4 || (parsed >= 6 && (mode == 0 || mode == 1))) {
             if (latestMode == 1 && mode != 1) gameSession = "";
             latestAmp   = amp;
             latestWarn  = warnTh;
@@ -405,6 +409,8 @@ void loop() {
             latestState = state;
             latestMode  = mode;
             noiseEvents = events;
+            gameEncoderSteps = encoder;
+            hasGameEncoderSteps = parsed == 7;
             lastStmMs   = millis();
             if (mode == 0) cloudPeak = max(cloudPeak, amp);
             else cloudPeak = 0;
