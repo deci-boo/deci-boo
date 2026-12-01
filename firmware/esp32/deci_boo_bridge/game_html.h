@@ -6,7 +6,7 @@ static const char GAME_HTML[] PROGMEM = R"DECIBOO(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Deci-Boo! Roar Games</title>
+<title>Deci-Boo!</title>
 <style>
 :root{
   --bg:#07080c; --ink:#f1ead0; --mute:#9a9681; --amber:#ffcf5a;
@@ -219,10 +219,81 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   .arena .board{grid-area:b}.arena .side[data-p="0"]{grid-area:s1}.arena .side[data-p="1"]{grid-area:s2}
   .side .spr{max-width:120px;margin:0 auto}
 }
+
+.app-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 16px;
+}
+.app-tabs button[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+#monitorView {
+  max-width: 720px;
+  margin: 16px auto;
+  padding: 20px;
+}
+.monitor-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  margin: 18px 0;
+}
+.monitor-values dd {
+  margin: 4px 0 0;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+#monitorMeter {
+  width: 100%;
+  accent-color: var(--p1);
+}
+#monitorForm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+#monitorTarget {
+  width: 6rem;
+  padding: 7px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
 </style>
 </head>
 <body>
 
+<nav class="app-tabs" aria-label="มุมมอง Deci-Boo">
+  <button type="button" class="ghost" id="tabMonitor" aria-pressed="true">เฝ้าระวังเสียง</button>
+  <button type="button" class="ghost" id="tabGame" aria-pressed="false">Roar Games</button>
+</nav>
+
+<section id="monitorView" class="card">
+  <h1 class="title">เฝ้าระวังเสียง</h1>
+  <p id="monitorStatus">รอ STM32…</p>
+  <progress id="monitorMeter" value="0" max="4095" aria-label="ระดับเสียง"></progress>
+  <dl class="monitor-values">
+    <div><dt>ระดับเสียง (ADC)</dt><dd id="monitorAmp">—</dd></div>
+    <div><dt>เกณฑ์เริ่มเตือน</dt><dd id="monitorWarn">—</dd></div>
+    <div><dt>เกณฑ์เสียงดัง</dt><dd id="monitorAlert">—</dd></div>
+  </dl>
+  <form id="monitorForm">
+    <label for="monitorTarget">ตั้งเกณฑ์เสียงดัง</label>
+    <input id="monitorTarget" type="number" min="100" max="4000" required disabled>
+    <button type="submit" class="ghost" id="monitorApply" disabled>บันทึก</button>
+    <output id="monitorFeedback" aria-live="polite"></output>
+  </form>
+</section>
+
+<div id="gameView" class="hidden">
 <!-- ======================= SELECT ======================= -->
 <section id="select">
   <h1 class="title">DECI-BOO!<small>ROAR GAMES</small></h1>
@@ -328,6 +399,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     </div>
   </div>
 </div>
+</div><!-- gameView -->
 
 <script>
 /* =========================================================
@@ -458,6 +530,46 @@ function sendCmd(c) {
   if (!S.online) return;
   fetch('/api/cmd?c=' + encodeURIComponent(c), { cache: 'no-store' }).catch(() => {});
 }
+
+function showView(view) {
+  const monitor = view === 'monitor';
+  $('#monitorView').classList.toggle('hidden', !monitor);
+  $('#gameView').classList.toggle('hidden', monitor);
+  $('#tabMonitor').setAttribute('aria-pressed', String(monitor));
+  $('#tabGame').setAttribute('aria-pressed', String(!monitor));
+}
+
+function renderMonitor(status) {
+  const online = Boolean(status?.online);
+  const paused = S.phase !== 'select';
+  const live = online && !paused;
+  const labels = ['เงียบ', 'เริ่มดัง', 'เสียงถึงเกณฑ์'];
+  $('#monitorStatus').textContent = !online ? 'รอ STM32…'
+    : paused ? 'พักระหว่างเล่นเกมในหน้านี้' : labels[status.state] ?? 'รอข้อมูล';
+  $('#monitorAmp').textContent = live ? status.amp : '—';
+  $('#monitorWarn').textContent = online ? status.warn : '—';
+  $('#monitorAlert').textContent = online ? status.alert : '—';
+  $('#monitorMeter').value = live ? status.amp : 0;
+  $('#monitorTarget').disabled = !live;
+  $('#monitorApply').disabled = !live;
+}
+
+$('#tabMonitor').addEventListener('click', () => showView('monitor'));
+$('#tabGame').addEventListener('click', () => showView('game'));
+$('#monitorForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!S.online || S.phase !== 'select') return;
+
+  const feedback = $('#monitorFeedback');
+  const threshold = $('#monitorTarget').value;
+  try {
+    const response = await fetch('/api/set?th=' + encodeURIComponent(threshold), { cache: 'no-store' });
+    feedback.textContent = response.ok ? 'ส่งคำสั่งแล้ว' : 'ส่งคำสั่งไม่สำเร็จ';
+  } catch {
+    feedback.textContent = 'ส่งคำสั่งไม่สำเร็จ';
+  }
+});
+
 async function poll() {
   if (!S.forceSim) {
     try {
@@ -472,7 +584,12 @@ async function poll() {
         if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: 'STM32' });
         S.roarSeq = d.roarSeq;
       }
-    } catch (e) { S.esp = false; setOnline(false); }
+      renderMonitor(d);
+    } catch (e) {
+      S.esp = false;
+      setOnline(false);
+      renderMonitor(null);
+    }
   }
   setTimeout(poll, S.esp ? 110 : 2500);
 }
@@ -742,7 +859,10 @@ $('#startGame').addEventListener('click', () => {
   buildRows(); newGame();
 });
 function toSelect() {
-  clearTimers(); S.phase = 'select'; lamps('OFF'); sendCmd('LED,OFF'); sendCmd('GAME,0');
+  clearTimers();
+  S.phase = 'select';
+  lamps('OFF');
+  sendCmd('GAME,0');
   $('#end').classList.add('hidden'); $('#game').classList.add('hidden'); $('#select').classList.remove('hidden');
 }
 $('#quit').addEventListener('click', toSelect);
@@ -760,6 +880,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { if (e.code === 'Space') S.simHeld = false; });
 
+if (S.forceSim) showView('game');
 buildSelect(); setTh(S.th, false); setOnline(false); poll();
 </script>
 </body>
