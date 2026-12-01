@@ -4,3 +4,6 @@
 // "secrets.h" is listed in .gitignore so passwords are never committed.
 #define WIFI_SSID "YOUR_WIFI_2G_SSID"
 #define WIFI_PASS "YOUR_WIFI_PASSWORD"
+#define NETPIE_CLIENT_ID "YOUR_NETPIE_CLIENT_ID"
+#define NETPIE_TOKEN "YOUR_NETPIE_TOKEN"
+#define NETPIE_SECRET "YOUR_NETPIE_SECRET"

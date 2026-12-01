@@ -1,5 +1,6 @@
 #include <WiFi.h>
 #include <WebServer.h>
+#include <PubSubClient.h>   // Library Manager: "PubSubClient" by Nick O'Leary
 #include "secrets.h"
 #include "game_html.h"   // generated from web/game.html (python3 tools/embed_html.py)
 
@@ -25,6 +26,29 @@ int roarHold = 0;
 int roarPass = 0;
 int btnSeq   = 0;   // increments on every "BTN" (KY-040 push in game mode)
 unsigned long lastWifiCheckMs = 0;
+
+// ====== NETPIE 2020 (MQTT) ======
+#if !defined(NETPIE_CLIENT_ID) || !defined(NETPIE_TOKEN) || !defined(NETPIE_SECRET)
+#error "secrets.h must define NETPIE_CLIENT_ID, NETPIE_TOKEN and NETPIE_SECRET (see secrets.example.h)"
+#endif
+#define NETPIE_HOST              "mqtt.netpie.io"
+#define NETPIE_PORT              1883
+#define NETPIE_SHADOW_PERIOD_MS  5000UL  // regular upload (free quota: 500k shadow writes / month)
+#define NETPIE_MIN_GAP_MS        1000UL  // fastest upload when state or threshold changes
+#define NETPIE_RETRY_MS          5000UL  // wait between MQTT reconnect attempts
+// Cloud -> STM32 commands. Payload is plain text "SET_TH,<n>" (only this command is accepted).
+//   NETPIE dashboard:           #["<device name>"].privateMsg("cmd", "SET_TH,800")  -> @private/cmd
+//   Another device in the group: publish to "@msg/deciboo/cmd"
+#define NETPIE_TOPIC_PRIVATE_CMD "@private/cmd"
+#define NETPIE_TOPIC_MSG_CMD     "@msg/deciboo/cmd"
+
+WiFiClient netClient;
+PubSubClient mqtt(netClient);
+unsigned long lastMqttTryMs = 0;
+unsigned long lastShadowMs  = 0;
+int cloudPeak = 0;    // highest amp since the last shadow upload (so short spikes are not lost)
+int sentState = -1;   // last state / alert threshold uploaded (-1 = force next upload)
+int sentAlert = -1;
 
 static const char DASH_HTML[] = R"rawliteral(
 <!DOCTYPE html>
@@ -219,6 +243,68 @@ void connectWiFi() {
   }
 }
 
+// ---------- NETPIE: cloud -> STM32 ----------
+void onMqttMessage(char *topic, byte *payload, unsigned int len) {
+  char msg[40];
+  if (len >= sizeof(msg)) return;
+  memcpy(msg, payload, len);
+  msg[len] = '\0';
+  Serial.printf("[NETPIE] %s: %s\n", topic, msg);
+
+  int th;
+  if (sscanf(msg, "SET_TH,%d", &th) != 1) {
+    Serial.println("[NETPIE] ignored (only \"SET_TH,<n>\" is allowed)");
+    return;
+  }
+  if (th < 100) th = 100;
+  if (th > 4000) th = 4000;
+  Serial1.print("SET_TH,");
+  Serial1.print(th);
+  Serial1.print('\n');
+  Serial.printf("[CLOUD -> STM32] SET_TH,%d\n", th);
+}
+
+// ---------- NETPIE: STM32 -> cloud (device shadow) ----------
+void netpiePublishShadow() {
+  if (lastStmMs == 0) return;  // nothing received from STM32 yet
+  unsigned long now = millis();
+  unsigned long gap = now - lastShadowMs;
+  bool changed = (latestState != sentState) || (latestAlert != sentAlert);
+  if (gap < NETPIE_SHADOW_PERIOD_MS && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
+
+  bool stmOnline = (now - lastStmMs) < 3000UL;
+  char json[160];
+  snprintf(json, sizeof(json),
+           "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,\"stm\":%d}}",
+           latestAmp, cloudPeak, latestWarn, latestAlert, latestState, stmOnline ? 1 : 0);
+  if (mqtt.publish("@shadow/data/update", json)) {
+    lastShadowMs = now;
+    sentState = latestState;
+    sentAlert = latestAlert;
+    cloudPeak = 0;
+  }
+}
+
+// Call every loop(): keeps the MQTT link alive and reconnects without blocking for long.
+void netpieLoop() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!mqtt.connected()) {
+    if (lastMqttTryMs != 0 && (millis() - lastMqttTryMs) < NETPIE_RETRY_MS) return;
+    lastMqttTryMs = millis();
+    Serial.print("[NETPIE] connecting... ");
+    if (!mqtt.connect(NETPIE_CLIENT_ID, NETPIE_TOKEN, NETPIE_SECRET)) {
+      Serial.printf("failed, rc=%d (retry in %lu s)\n", mqtt.state(), NETPIE_RETRY_MS / 1000UL);
+      return;
+    }
+    Serial.println("OK");
+    mqtt.subscribe(NETPIE_TOPIC_PRIVATE_CMD);
+    mqtt.subscribe(NETPIE_TOPIC_MSG_CMD);
+    sentState = -1;  // upload a fresh shadow right after (re)connecting
+  }
+  mqtt.loop();
+  netpiePublishShadow();
+}
+
 void setup() {
   Serial.begin(115200);
   Serial1.begin(115200, SERIAL_8N1, STM_RX_PIN, STM_TX_PIN);
@@ -233,6 +319,11 @@ void setup() {
   server.on("/api/cmd", handleCmd);
   server.begin();
   Serial.println("WebServer started on port 80");
+
+  mqtt.setServer(NETPIE_HOST, NETPIE_PORT);
+  mqtt.setCallback(onMqttMessage);
+  mqtt.setBufferSize(512);
+  mqtt.setSocketTimeout(5);  // seconds; limits how long a failed connect can block loop()
 }
 
 void loop() {
@@ -252,6 +343,7 @@ void loop() {
             latestAlert = alertTh;
             latestState = state;
             lastStmMs   = millis();
+            if (amp > cloudPeak) cloudPeak = amp;
           }
         } else if (stmLine.startsWith("RES,")) {
           int peak, hold, pass;
@@ -286,6 +378,7 @@ void loop() {
   }
 
   server.handleClient();
+  netpieLoop();
 
   if (millis() - lastWifiCheckMs > 10000UL) {
     lastWifiCheckMs = millis();
