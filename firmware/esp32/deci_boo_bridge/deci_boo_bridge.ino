@@ -26,6 +26,8 @@ int roarHold = 0;
 int roarPass = 0;
 int btnSeq   = 0;   // increments on every "BTN" (KY-040 push in game mode)
 bool inGameMode = false;
+unsigned long lastGameActivityMs = 0;
+#define GAME_LEASE_MS 30000UL  // auto-return to IoT mode if browser closes mid-game
 unsigned long noiseEvents = 0;
 int prevStmState = 0;
 unsigned long lastWifiCheckMs = 0;
@@ -178,14 +180,14 @@ void handleDash() {
 
 void handleStatus() {
   bool online = (lastStmMs > 0) && ((millis() - lastStmMs) < 3000UL);
-  char json[320];
+  char json[360];
   snprintf(json, sizeof(json),
            "{\"online\":%s,\"cloud\":false,\"source\":\"ESP32-LOCAL\","
-           "\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
-           "\"mode\":%d,\"noiseEvents\":%lu,"
+           "\"amp\":%d,\"gameAmp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+           "\"mode\":%d,\"monitorActive\":%s,\"noiseEvents\":%lu,"
            "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,\"btnSeq\":%d}",
-           online ? "true" : "false", latestAmp, cloudPeak, latestWarn, latestAlert, latestState,
-           inGameMode ? 1 : 0, noiseEvents,
+           online ? "true" : "false", latestAmp, latestAmp, cloudPeak, latestWarn, latestAlert, latestState,
+           inGameMode ? 1 : 0, (online && !inGameMode) ? "true" : "false", noiseEvents,
            roarSeq, roarPeak, roarHold, roarPass, btnSeq);
   server.send(200, "application/json", json);
 }
@@ -225,17 +227,29 @@ bool forwardCmdToStm32(const String &rawCmd, const char *source) {
   c.trim();
   if (!isAllowedCmd(c)) return false;
 
+  if (c == "GAME,KEEP") {
+    if (inGameMode) lastGameActivityMs = millis();
+    return true;
+  }
+
   if (c.startsWith("SET_TH,")) {
     int th = c.substring(7).toInt();
     if (th < 100) th = 100;
     if (th > 4000) th = 4000;
     c = "SET_TH," + String(th);
+    if (inGameMode) lastGameActivityMs = millis();
   } else if (c == "GAME,1") {
     inGameMode = true;
+    lastGameActivityMs = millis();
+    cloudPeak = 0;  // do not carry IoT peak into game mode
     forceShadowPublish = true;
   } else if (c == "GAME,0") {
     inGameMode = false;
+    cloudPeak = 0;  // start fresh IoT peak after leaving game mode
     forceShadowPublish = true;
+  } else if (c.startsWith("ROAR,") || c.startsWith("LED,")) {
+    inGameMode = true;
+    lastGameActivityMs = millis();
   }
 
   Serial1.print(c);
@@ -298,16 +312,31 @@ void netpiePublishShadow() {
   if (!urgent && gap < period && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
 
   bool stmOnline = (now - lastStmMs) < 3000UL;
-  char json[320];
-  snprintf(json, sizeof(json),
-           "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
-           "\"stm\":%d,\"mode\":%d,\"noise_events\":%lu,"
-           "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,"
-           "\"btnSeq\":%d,\"uptime\":%lu}}",
-           latestAmp, cloudPeak, latestWarn, latestAlert, latestState,
-           stmOnline ? 1 : 0, inGameMode ? 1 : 0, noiseEvents,
-           roarSeq, roarPeak, roarHold, roarPass,
-           btnSeq, now);
+  char json[360];
+  if (inGameMode) {
+    // Game mode: omit "amp" and "peak" so game screams NEVER pollute the IoT Feed graph.
+    // Live game sound is sent via "gameAmp" instead, and monitor_active is 0.
+    snprintf(json, sizeof(json),
+             "{\"data\":{\"gameAmp\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+             "\"stm\":%d,\"mode\":1,\"monitor_active\":0,\"noise_events\":%lu,"
+             "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,"
+             "\"btnSeq\":%d,\"uptime\":%lu}}",
+             latestAmp, latestWarn, latestAlert, latestState,
+             stmOnline ? 1 : 0, noiseEvents,
+             roarSeq, roarPeak, roarHold, roarPass,
+             btnSeq, now);
+  } else {
+    // IoT monitoring mode: publish "amp" and "peak" for NETPIE Dashboard & Feed.
+    snprintf(json, sizeof(json),
+             "{\"data\":{\"amp\":%d,\"peak\":%d,\"gameAmp\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+             "\"stm\":%d,\"mode\":0,\"monitor_active\":%d,\"noise_events\":%lu,"
+             "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,"
+             "\"btnSeq\":%d,\"uptime\":%lu}}",
+             latestAmp, cloudPeak, latestAmp, latestWarn, latestAlert, latestState,
+             stmOnline ? 1 : 0, stmOnline ? 1 : 0, noiseEvents,
+             roarSeq, roarPeak, roarHold, roarPass,
+             btnSeq, now);
+  }
   if (mqtt.publish("@shadow/data/update", json)) {
     lastShadowMs = now;
     sentState = latestState;
@@ -315,7 +344,7 @@ void netpiePublishShadow() {
     sentRoarSeq = roarSeq;
     sentBtnSeq = btnSeq;
     forceShadowPublish = false;
-    cloudPeak = 0;
+    if (!inGameMode) cloudPeak = 0;
   }
 }
 
@@ -378,9 +407,11 @@ void loop() {
             latestAlert = alertTh;
             latestState = state;
             lastStmMs   = millis();
-            if (amp > cloudPeak) cloudPeak = amp;
-            if (!inGameMode && state == 2 && prevStmState < 2) {
-              noiseEvents++;
+            if (!inGameMode) {
+              if (amp > cloudPeak) cloudPeak = amp;
+              if (state == 2 && prevStmState < 2) {
+                noiseEvents++;
+              }
             }
             prevStmState = state;
           }
@@ -414,6 +445,14 @@ void loop() {
     } else if (c != '\r') {
       pcLine += c;
     }
+  }
+
+  if (inGameMode && (millis() - lastGameActivityMs) > GAME_LEASE_MS) {
+    inGameMode = false;
+    cloudPeak = 0;
+    forceShadowPublish = true;
+    Serial1.print("GAME,0\n");
+    Serial.println("[LEASE TIMEOUT -> STM32] GAME,0 (returned to IoT mode)");
   }
 
   server.handleClient();

@@ -38,7 +38,9 @@ SECRETS_H_PATH = ROOT_DIR / "firmware" / "esp32" / "deci_boo_bridge" / "secrets.
 
 NETPIE_SHADOW_URL = "https://api.netpie.io/v2/device/shadow/data"
 NETPIE_MSG_URL = "https://api.netpie.io/v2/device/message"
-DEFAULT_CMD_TOPIC = "@msg/deciboo/cmd"
+# NETPIE REST API automatically prepends "@msg/" to the topic query parameter,
+# so REST sends "deciboo/cmd" while ESP32 MQTT subscribes to "@msg/deciboo/cmd".
+DEFAULT_CMD_TOPIC = "deciboo/cmd"
 
 ALLOWED_CMD_RE = re.compile(r"^[A-Z0-9,_]{1,32}$")
 ONLINE_STALE_MS = 12000  # ESP32 publishes every 2s (IoT) or 0.35s (Game)
@@ -90,8 +92,17 @@ class Config:
             self.client_id = client_id.strip()
             self.token = token.strip()
             if cmd_topic.strip():
-                self.cmd_topic = cmd_topic.strip()
+                self.cmd_topic = normalize_rest_topic(cmd_topic)
             self.source = source
+
+
+def normalize_rest_topic(topic: str) -> str:
+    """NETPIE REST /v2/device/message prepends '@msg/' automatically."""
+    t = (topic or "").strip()
+    if t.startswith("@msg/"):
+        t = t[len("@msg/"):]
+    t = t.lstrip("/")
+    return t or DEFAULT_CMD_TOPIC
 
 
 CONFIG = Config()
@@ -232,18 +243,25 @@ def build_status_from_shadow(shadow: dict) -> dict:
     if not isinstance(leaderboard, list):
         leaderboard = []
 
+    mode = int(data.get("mode", 0) or 0)
+    amp_val = int(data.get("amp", 0) or 0)
+    game_amp = int(data.get("gameAmp", amp_val) or 0)
+    monitor_active = bool(data.get("monitor_active", 1 if (online and mode == 0) else 0))
+
     return {
         "online": online,
         "cloud": True,
         "configured": True,
         "source": "NETPIE",
         "shadowAgeMs": max(0, age_ms),
-        "amp": int(data.get("amp", 0) or 0),
+        "amp": amp_val,
+        "gameAmp": game_amp,
         "peak": int(data.get("peak", 0) or 0),
         "warn": int(data.get("warn", 200) or 200),
         "alert": int(data.get("alert", 400) or 400),
         "state": int(data.get("state", 0) or 0),
-        "mode": int(data.get("mode", 0) or 0),
+        "mode": mode,
+        "monitorActive": monitor_active,
         "noiseEvents": int(data.get("noise_events", 0) or 0),
         "roarSeq": int(data.get("roarSeq", 0) or 0),
         "roarPeak": int(data.get("roarPeak", 0) or 0),
@@ -258,11 +276,11 @@ def build_status_from_shadow(shadow: dict) -> dict:
 def publish_cmd_to_netpie(cmd: str):
     if not CONFIG.configured():
         return False, "NETPIE credentials not configured"
-    topic = CONFIG.cmd_topic
-    url = f"{NETPIE_MSG_URL}?topic={urllib.parse.quote(topic, safe='')}"
+    topic = normalize_rest_topic(CONFIG.cmd_topic)
+    url = f"{NETPIE_MSG_URL}?topic={urllib.parse.quote(topic, safe='/')}"
     try:
         status, _ = netpie_request("PUT", url, body=cmd.encode("utf-8"), content_type="text/plain", timeout=4.0)
-        print(f"[WEB -> NETPIE] {cmd} ({topic}) -> HTTP {status}", flush=True)
+        print(f"[WEB -> NETPIE] {cmd} (topic={topic} -> @msg/{topic}) -> HTTP {status}", flush=True)
         return True, None
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")[:200]
@@ -283,6 +301,10 @@ def save_match_to_netpie(match: dict):
     if not isinstance(existing, list):
         existing = []
 
+    ranked = bool(match.get("ranked", False))
+    hw_verified = bool(match.get("hwVerified", False))
+    eligible_for_lb = ranked and hw_verified
+
     best_by_name = {}
     for entry in existing:
         if isinstance(entry, dict) and entry.get("name"):
@@ -291,12 +313,13 @@ def save_match_to_netpie(match: dict):
             if name and (name not in best_by_name or score > best_by_name[name]):
                 best_by_name[name] = score
 
-    for key_name, key_score in (("p1", "score1"), ("p2", "score2")):
-        name = str(match.get(key_name, "")).strip()[:20]
-        score = int(match.get(key_score, 0) or 0)
-        if name and score > 0:
-            if name not in best_by_name or score > best_by_name[name]:
-                best_by_name[name] = score
+    if eligible_for_lb:
+        for key_name, key_score in (("p1", "score1"), ("p2", "score2")):
+            name = str(match.get(key_name, "")).strip()[:20]
+            score = int(match.get(key_score, 0) or 0)
+            if name and score > 0:
+                if name not in best_by_name or score > best_by_name[name]:
+                    best_by_name[name] = score
 
     sorted_lb = sorted(
         [{"name": k, "score": v} for k, v in best_by_name.items()],
@@ -310,27 +333,36 @@ def save_match_to_netpie(match: dict):
         "score1": int(match.get("score1", 0) or 0),
         "score2": int(match.get("score2", 0) or 0),
         "winner": str(match.get("winner", ""))[:20],
+        "ranked": ranked,
+        "hwVerified": hw_verified,
         "ts": int(time.time()),
     }
 
-    payload = json.dumps(
-        {
-            "data": {
-                "leaderboard": sorted_lb,
-                "leaderboard_text": lb_text,
-                "lastMatch": last_match,
-            }
-        }
-    ).encode("utf-8")
+    shadow_update = {"lastMatch": last_match}
+    if eligible_for_lb:
+        shadow_update["leaderboard"] = sorted_lb
+        shadow_update["leaderboard_text"] = lb_text
+
+    payload = json.dumps({"data": shadow_update}).encode("utf-8")
 
     try:
         status, _ = netpie_request(
             "PUT", NETPIE_SHADOW_URL, body=payload, content_type="application/json", timeout=5.0
         )
-        print(f"[MATCH -> NETPIE] Saved match ({last_match['p1']} {last_match['score1']} vs {last_match['p2']} {last_match['score2']}) -> HTTP {status}", flush=True)
+        tag = "RANKED" if eligible_for_lb else "CASUAL"
+        print(
+            f"[MATCH -> NETPIE] Saved {tag} match "
+            f"({last_match['p1']} {last_match['score1']} vs {last_match['p2']} {last_match['score2']}) -> HTTP {status}",
+            flush=True,
+        )
         with SHADOW_LOCK:
             SHADOW_CACHE["ts"] = 0.0
-        return {"ok": True, "leaderboard": sorted_lb, "lastMatch": last_match}, None
+        return {
+            "ok": True,
+            "rankedApplied": eligible_for_lb,
+            "leaderboard": sorted_lb,
+            "lastMatch": last_match,
+        }, None
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")[:200]
         return None, f"NETPIE HTTP {e.code}: {err_body}"
@@ -473,8 +505,9 @@ class DeciBooHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/cmd":
+            qs = urllib.parse.parse_qs(parsed.query)
             body = self.read_json_body()
-            cmd = str(body.get("c", "")).strip()
+            cmd = str(body.get("c") or qs.get("c", [""])[0]).strip()
             if not is_allowed_cmd(cmd):
                 self.send_json({"ok": False, "error": "Invalid command"}, code=400)
                 return

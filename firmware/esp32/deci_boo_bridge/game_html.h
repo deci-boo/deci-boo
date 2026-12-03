@@ -314,11 +314,15 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <button class="ghost" id="repick">เลือกใหม่</button>
   </div>
   <div class="settings">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="checkbox" id="optRanked" checked>
+      <span>จัดอันดับ Ranked (3 รอบ · 3 วิ · ล็อกเกณฑ์ 2000)</span>
+    </label>
     <label>จำนวนรอบต่อคน
-      <select id="optRounds"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+      <select id="optRounds" disabled><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
     </label>
     <label>เวลาคำราม
-      <select id="optRoar"><option value="2000">2 วิ</option><option value="3000" selected>3 วิ</option><option value="4000">4 วิ</option></select>
+      <select id="optRoar" disabled><option value="2000">2 วิ</option><option value="3000" selected>3 วิ</option><option value="4000">4 วิ</option></select>
     </label>
   </div>
   <button class="big-btn" id="startGame" disabled>เริ่มเกม!</button>
@@ -422,7 +426,7 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <div class="cfg-form">
       <label>NETPIE Client ID<input id="cfgCid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
       <label>NETPIE Token<input id="cfgTok" type="password" placeholder="Device Token"></label>
-      <label>Command Topic<input id="cfgTopic" value="@msg/deciboo/cmd"></label>
+      <label>Command Topic (ไม่ต้องใส่ @msg/)<input id="cfgTopic" value="deciboo/cmd"></label>
     </div>
     <div class="save-note" id="cfgMsg"></div>
     <div class="btns">
@@ -543,7 +547,7 @@ const $ = s => document.querySelector(s);
 const MIN_HOLD = 200, ROW_MAX = 500, TH_MIN = 100, TH_MAX = 4000;
 const S = {
   esp: false, online: false, cloud: false, configured: true, lastErr: '',
-  view: 'game', iotLockUntil: 0,
+  view: 'game', iotLockUntil: 0, ranked: true, allHwRounds: true,
   forceSim: /[?&]sim=1/.test(location.search),
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
   rounds: 3, roarMs: 3000, turn: 0, scores: [[], []], phase: 'select',
@@ -577,8 +581,9 @@ async function poll() {
       if (d.leaderboard) renderLeaderboard(d.leaderboard);
       renderIot(d);
       if (d.online) {
-        onSample(d.amp);
-        if (S.phase === 'ready' && Date.now() > S.thHoldUntil && d.alert !== S.th) setTh(d.alert, false);
+        const liveAmp = (typeof d.gameAmp === 'number') ? d.gameAmp : d.amp;
+        onSample(liveAmp);
+        if (S.phase === 'ready' && !S.ranked && Date.now() > S.thHoldUntil && d.alert !== S.th) setTh(d.alert, false);
         if (S.btnSeq !== null && d.btnSeq !== S.btnSeq) onHwButton();
         S.btnSeq = d.btnSeq;
         if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: S.cloud ? 'STM32 (NETPIE)' : 'STM32' });
@@ -624,6 +629,7 @@ function setOnline(v) {
 
 function renderIot(d) {
   if (!d || typeof d.amp !== 'number') return;
+  const paused = d.mode === 1 || d.monitorActive === false;
   $('#iotAmp').textContent = d.amp;
   $('#iotPeak').textContent = d.peak ?? d.amp;
   $('#iotWarn').textContent = d.warn ?? 200;
@@ -632,9 +638,12 @@ function renderIot(d) {
   $('#iotFill').style.width = Math.min(100, (d.amp / 4095) * 100) + '%';
   $('#iotMth').style.left = Math.min(100, ((d.alert || 400) / 4095) * 100) + '%';
   const b = $('#iotBadge');
-  if (d.state === 2) { b.textContent = 'แดงกะพริบ · เสียงดังเกินเกณฑ์!'; b.className = 'iot-badge s2'; }
+  if (paused && d.online) { b.textContent = 'พักเฝ้าระวังชั่วคราว (กำลังเล่นเกมอยู่)'; b.className = 'iot-badge'; }
+  else if (d.state === 2) { b.textContent = 'แดงกะพริบ · เสียงดังเกินเกณฑ์!'; b.className = 'iot-badge s2'; }
   else if (d.state === 1) { b.textContent = 'เหลือง · เริ่มดัง (เตือน)'; b.className = 'iot-badge s1'; }
   else { b.textContent = 'เขียว · เงียบ'; b.className = 'iot-badge s0'; }
+  $('#iotApply').disabled = paused;
+  $('#iotSlider').disabled = paused;
   if (Date.now() > S.iotLockUntil && typeof d.alert === 'number') {
     $('#iotSlider').value = d.alert;
     $('#iotSliderVal').textContent = d.alert;
@@ -768,7 +777,8 @@ function showLast(sc, who, src) {
    ========================================================= */
 function enterReady() {
   S.phase = 'ready'; S.roar = null;
-  lamps('Y'); sendCmd('LED,Y'); lockTh(false);
+  if (S.ranked) setTh(2000, false);
+  lamps('Y'); sendCmd('LED,Y'); lockTh(S.ranked);
   $('#go').disabled = !(S.online || S.forceSim); $('#mpk').style.opacity = 0; $('#pkv').textContent = '–'; $('#holdv').textContent = '–';
   [0, 1].forEach(i => pose($('#spr' + i), 'idle'));
   hideBig(); $('#go').textContent = `เริ่มตา ${pname(cur())}`;
@@ -801,6 +811,7 @@ function beginRoar() {
 function finishRoar(res) {
   if ((S.phase !== 'roar' && S.phase !== 'wait') || !S.roar) return;
   clearTimers();
+  if (!String(res.src || '').startsWith('STM32')) S.allHwRounds = false;
   const { player: p, round: r, th } = S.roar;
   const sc = score(res.peak, res.hold, th, S.roarMs);
   S.scores[p][r] = sc; S.phase = 'result';
@@ -840,10 +851,13 @@ function endGame() {
       body: JSON.stringify({
         p1: pname(0), p2: pname(1), score1: t[0], score2: t[1],
         winner: w >= 0 ? pname(w) : 'DRAW', rounds: S.rounds, roarMs: S.roarMs,
+        ranked: S.ranked, hwVerified: S.allHwRounds,
       }),
     }).then(r => r.json()).then(res => {
       if (res.ok) {
-        $('#saveNote').textContent = 'บันทึกผลขึ้น NETPIE Cloud แล้ว ✓';
+        $('#saveNote').textContent = res.rankedApplied
+          ? 'บันทึกผลแล้ว · คะแนนเข้าอันดับ NETPIE ✓'
+          : (S.ranked ? 'บันทึกผลแล้ว (ไม่เข้าอันดับเพราะมีรอบที่ไม่ได้ผลจากบอร์ด)' : 'บันทึกผลแล้ว (โหมดปกติ · ไม่เข้าอันดับ Ranked)');
         if (res.leaderboard) renderLeaderboard(res.leaderboard);
       } else {
         $('#saveNote').textContent = 'บันทึกขึ้น NETPIE ไม่สำเร็จ: ' + (res.error || '');
@@ -858,7 +872,8 @@ function onHwButton() {
 }
 function newGame() {
   clearTimers(); $('#end').classList.add('hidden');
-  S.turn = 0; S.scores = [[], []];
+  S.turn = 0; S.scores = [[], []]; S.allHwRounds = true;
+  if (S.ranked) setTh(2000, false);
   for (const p of [0, 1]) {
     sprite($('#spr' + p), S.players[p].m);
     $('#plate' + p).textContent = pname(p).toUpperCase();
@@ -911,13 +926,30 @@ function refreshSelect() {
   $('#repick').classList.toggle('hidden', !S.players[0].m);
   $('#startGame').disabled = !(turn < 0 && (S.online || S.forceSim));
 }
+$('#optRanked').addEventListener('change', () => {
+  const rk = $('#optRanked').checked;
+  if (rk) { $('#optRounds').value = '3'; $('#optRoar').value = '3000'; }
+  $('#optRounds').disabled = rk;
+  $('#optRoar').disabled = rk;
+});
 $('#startGame').addEventListener('click', () => {
+  S.ranked = $('#optRanked').checked;
   S.players[0].name = $('#pn0').value.trim(); S.players[1].name = $('#pn1').value.trim();
-  S.rounds = +$('#optRounds').value; S.roarMs = +$('#optRoar').value;
+  S.rounds = S.ranked ? 3 : +$('#optRounds').value;
+  S.roarMs = S.ranked ? 3000 : +$('#optRoar').value;
   $('#topbar').classList.add('hidden');
   $('#iot').classList.add('hidden');
   $('#select').classList.add('hidden'); $('#game').classList.remove('hidden');
   buildRows(); newGame();
+});
+// Keep ESP32 game lease alive while playing; release back to IoT mode if tab closes.
+setInterval(() => {
+  if (S.phase !== 'select' && (S.online || S.cloud) && !S.forceSim) sendCmd('GAME,KEEP');
+}, 15000);
+addEventListener('beforeunload', () => {
+  if (S.phase !== 'select' && !S.forceSim && navigator.sendBeacon) {
+    navigator.sendBeacon('/api/cmd?c=GAME,0');
+  }
 });
 function toSelect() {
   clearTimers(); S.phase = 'select'; lamps('OFF'); sendCmd('LED,OFF'); sendCmd('GAME,0');
@@ -965,7 +997,7 @@ $('#cfgClose').addEventListener('click', () => $('#cfgModal').classList.add('hid
 $('#cfgSave').addEventListener('click', async () => {
   const clientId = $('#cfgCid').value.trim();
   const token = $('#cfgTok').value.trim();
-  const topic = $('#cfgTopic').value.trim() || '@msg/deciboo/cmd';
+  const topic = $('#cfgTopic').value.trim() || 'deciboo/cmd';
   if (!clientId || !token) { $('#cfgMsg').textContent = 'กรุณากรอก Client ID และ Token'; return; }
   try {
     const r = await fetch('/api/config', {
