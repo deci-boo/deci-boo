@@ -219,9 +219,85 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   .arena .board{grid-area:b}.arena .side[data-p="0"]{grid-area:s1}.arena .side[data-p="1"]{grid-area:s2}
   .side .spr{max-width:120px;margin:0 auto}
 }
+
+/* ---------- Cloud Topbar, IoT Monitor, Leaderboard & Config Modal ---------- */
+.topbar{max-width:860px;margin:0 auto 12px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--edge);border-radius:14px}
+.tabs{display:flex;gap:6px}
+.tab{background:transparent;color:var(--muted);border:1px solid var(--edge);border-radius:10px;padding:7px 14px;font-weight:700;cursor:pointer;font-size:13px}
+.tab.active{background:var(--amber);color:#1d1204;border-color:var(--amber)}
+.pill.cloud{background:#0f2f45;color:#67e8f9;border-color:#22d3ee}
+#iot{max-width:860px;margin:0 auto;display:grid;gap:14px}
+.iot-badge{text-align:center;padding:18px;border-radius:14px;font-size:22px;font-weight:800;letter-spacing:.03em;border:2px solid var(--edge)}
+.iot-badge.s0{background:#102b19;color:#5dff74;border-color:#22c55e}
+.iot-badge.s1{background:#33270d;color:#ffd34e;border-color:#eab308}
+.iot-badge.s2{background:#3a1212;color:#ff6a5a;border-color:#ef4444;animation:blink .5s infinite}
+@keyframes blink{50%{opacity:.45}}
+.iot-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0}
+.iot-stat{background:#0b1120;border:1px solid var(--edge);border-radius:10px;padding:10px 12px}
+.iot-stat small{display:block;color:var(--muted);font-size:11px;margin-bottom:4px}
+.iot-stat b{font-size:22px;font-variant-numeric:tabular-nums}
+.lb-table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+.lb-table th,.lb-table td{padding:8px 10px;border-bottom:1px solid var(--edge);text-align:left}
+.lb-table th{color:var(--muted);font-size:12px;font-weight:600}
+.lb-table tr:first-child td{color:var(--amber);font-weight:700}
+.lb-table td:last-child,.lb-table th:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.cfg-form{display:grid;gap:10px;text-align:left;margin:14px 0}
+.cfg-form label{font-size:12px;color:var(--muted);display:grid;gap:4px}
+.cfg-form input{background:#0b1120;border:1px solid var(--edge);color:#fff;padding:9px 11px;border-radius:8px;font-size:13px}
+.save-note{font-size:12px;color:#67e8f9;margin-top:6px;min-height:18px}
 </style>
 </head>
 <body>
+
+<!-- ======================= TOP BAR ======================= -->
+<header class="topbar" id="topbar">
+  <div class="tabs">
+    <button class="tab active" id="tabGame" data-view="game">Roar Games</button>
+    <button class="tab" id="tabIot" data-view="iot">IoT Monitor</button>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span class="pill" id="topConn">กำลังเชื่อมต่อ…</span>
+    <button class="ghost hidden" id="cfgBtn" title="ตั้งค่า NETPIE 2020">ตั้งค่า NETPIE</button>
+  </div>
+</header>
+
+<!-- ======================= IOT MONITOR ======================= -->
+<section id="iot" class="hidden">
+  <div class="card">
+    <h3 style="margin-bottom:10px">ระดับเสียงสด (ผ่าน NETPIE Cloud)</h3>
+    <div id="iotBadge" class="iot-badge s0">เขียว · เงียบ</div>
+    <div class="mbar" style="margin:14px 0 8px"><div class="mfill" id="iotFill"></div><div class="mth" id="iotMth"></div></div>
+    <div class="iot-stats">
+      <div class="iot-stat"><small>ระดับเสียง (ADC)</small><b id="iotAmp">0</b></div>
+      <div class="iot-stat"><small>Peak ล่าสุด</small><b id="iotPeak">0</b></div>
+      <div class="iot-stat"><small>เกณฑ์เริ่มเตือน</small><b id="iotWarn">200</b></div>
+      <div class="iot-stat"><small>เกณฑ์เสียงดัง</small><b id="iotAlert">400</b></div>
+      <div class="iot-stat"><small>เหตุเสียงสะสม</small><b id="iotEvents">0</b></div>
+    </div>
+    <div style="margin-top:12px">
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-bottom:6px">
+        <span>ปรับเกณฑ์เสียงดัง (ส่งผ่าน NETPIE → ESP32 → STM32)</span>
+        <strong id="iotSliderVal" style="color:#fff">400</strong>
+      </div>
+      <input type="range" id="iotSlider" min="100" max="4000" step="25" value="400">
+      <div class="presets" style="margin-top:8px">
+        <button class="iot-preset" data-v="400">400</button>
+        <button class="iot-preset" data-v="1000">1000</button>
+        <button class="iot-preset" data-v="1500">1500</button>
+        <button class="iot-preset" data-v="2000">2000</button>
+        <button id="iotApply" style="background:var(--amber);color:#1d1204;font-weight:700">ใช้เกณฑ์นี้</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>อันดับคะแนนบน NETPIE Cloud (Leaderboard)</h3>
+    <table class="lb-table">
+      <thead><tr><th>#</th><th>ผู้เล่น</th><th>คะแนนสูงสุด</th></tr></thead>
+      <tbody id="iotLbBody"><tr><td colspan="3" style="color:var(--muted);text-align:center">ยังไม่มีข้อมูลอันดับ</td></tr></tbody>
+    </table>
+  </div>
+</section>
 
 <!-- ======================= SELECT ======================= -->
 <section id="select">
@@ -247,6 +323,15 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   </div>
   <button class="big-btn" id="startGame" disabled>เริ่มเกม!</button>
   <p class="hint" id="selConn"></p>
+  <details class="rules" style="max-width:560px;margin:14px auto 0">
+    <summary>อันดับคะแนนบน NETPIE Cloud</summary>
+    <div class="card">
+      <table class="lb-table">
+        <thead><tr><th>#</th><th>ผู้เล่น</th><th>คะแนนสูงสุด</th></tr></thead>
+        <tbody id="selLbBody"><tr><td colspan="3" style="color:var(--muted);text-align:center">ยังไม่มีข้อมูลอันดับ</td></tr></tbody>
+      </table>
+    </div>
+  </details>
 </section>
 
 <!-- ======================= GAME ======================= -->
@@ -322,9 +407,27 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
     <div class="spr" id="sprWin"></div>
     <h2 id="winTitle"></h2>
     <p id="winSub"></p>
+    <div class="save-note" id="saveNote"></div>
     <div class="btns">
       <button class="big-btn" id="again">เล่นอีกครั้ง</button>
       <button class="ghost" id="reselect">เลือกตัวใหม่</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="cfgModal">
+  <div class="box" style="max-width:420px">
+    <h2 style="font-size:20px;margin-bottom:4px">ตั้งค่า NETPIE 2020</h2>
+    <p style="font-size:13px;color:var(--muted)">ใส่ Client ID และ Token ของอุปกรณ์จาก NETPIE Portal (บันทึกไว้ใน web/.env บนเครื่องนี้เท่านั้น)</p>
+    <div class="cfg-form">
+      <label>NETPIE Client ID<input id="cfgCid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
+      <label>NETPIE Token<input id="cfgTok" type="password" placeholder="Device Token"></label>
+      <label>Command Topic<input id="cfgTopic" value="@msg/deciboo/cmd"></label>
+    </div>
+    <div class="save-note" id="cfgMsg"></div>
+    <div class="btns">
+      <button class="big-btn" id="cfgSave">บันทึก</button>
+      <button class="ghost" id="cfgClose">ปิด</button>
     </div>
   </div>
 </div>
@@ -439,7 +542,9 @@ function pose(el, p) { el.classList.toggle('roar', p === 'roar'); el.classList.t
 const $ = s => document.querySelector(s);
 const MIN_HOLD = 200, ROW_MAX = 500, TH_MIN = 100, TH_MAX = 4000;
 const S = {
-  esp: false, online: false, forceSim: /[?&]sim=1/.test(location.search),
+  esp: false, online: false, cloud: false, configured: true, lastErr: '',
+  view: 'game', iotLockUntil: 0,
+  forceSim: /[?&]sim=1/.test(location.search),
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
   rounds: 3, roarMs: 3000, turn: 0, scores: [[], []], phase: 'select',
   th: 2000, thHoldUntil: 0, btnSeq: null, roarSeq: null,
@@ -452,10 +557,10 @@ const later = (fn, ms) => S.timers.push(setTimeout(fn, ms));
 const clearTimers = () => { S.timers.forEach(clearTimeout); S.timers = []; };
 
 /* =========================================================
-   Hardware link (ESP32 /api/*)  — falls back to simulation
+   Hardware link (NETPIE Cloud via server.py OR ESP32 /api/*)
    ========================================================= */
 function sendCmd(c) {
-  if (!S.online) return;
+  if (!S.online && !S.cloud) return;
   fetch('/api/cmd?c=' + encodeURIComponent(c), { cache: 'no-store' }).catch(() => {});
 }
 async function poll() {
@@ -463,33 +568,85 @@ async function poll() {
     try {
       const r = await fetch('/api/status', { cache: 'no-store' });
       const d = await r.json();
-      S.esp = true; setOnline(!!d.online);
+      S.esp = true;
+      S.cloud = !!d.cloud;
+      S.configured = d.configured !== false;
+      S.lastErr = d.error || '';
+      $('#cfgBtn').classList.toggle('hidden', !S.cloud);
+      setOnline(!!d.online);
+      if (d.leaderboard) renderLeaderboard(d.leaderboard);
+      renderIot(d);
       if (d.online) {
         onSample(d.amp);
         if (S.phase === 'ready' && Date.now() > S.thHoldUntil && d.alert !== S.th) setTh(d.alert, false);
         if (S.btnSeq !== null && d.btnSeq !== S.btnSeq) onHwButton();
         S.btnSeq = d.btnSeq;
-        if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: 'STM32' });
+        if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: S.cloud ? 'STM32 (NETPIE)' : 'STM32' });
         S.roarSeq = d.roarSeq;
       }
     } catch (e) { S.esp = false; setOnline(false); }
   }
-  setTimeout(poll, S.esp ? 110 : 2500);
+  const delay = S.forceSim ? 2500 : S.cloud ? (S.phase === 'select' ? 800 : 350) : (S.esp ? 110 : 2500);
+  setTimeout(poll, delay);
 }
 function setOnline(v) {
   const was = S.online; S.online = v && !S.forceSim;
-  const c = $('#conn'), sim = S.forceSim;
-  c.textContent = S.online ? 'STM32 Online' : sim ? 'โหมดจำลอง (?sim=1)' : (S.esp ? 'รอ STM32… (เช็คสาย UART/GND)' : 'ไม่เจอ ESP32');
-  c.className = 'pill ' + (S.online ? 'ok' : 'sim');
-  $('#selConn').textContent = S.online ? 'เชื่อมต่อบอร์ดแล้ว ✓ ใช้เสียงจาก KY-037'
+  const c = $('#conn'), tc = $('#topConn'), sim = S.forceSim;
+  let txt, cls;
+  if (S.online) {
+    txt = S.cloud ? 'NETPIE Cloud · STM32 Online' : 'ESP32 Local · STM32 Online';
+    cls = S.cloud ? 'pill cloud' : 'pill ok';
+  } else if (sim) {
+    txt = 'โหมดจำลอง (?sim=1)'; cls = 'pill sim';
+  } else if (S.cloud && !S.configured) {
+    txt = 'ยังไม่ได้ตั้งค่า NETPIE'; cls = 'pill sim';
+  } else if (S.cloud) {
+    txt = S.lastErr ? 'NETPIE Error' : 'NETPIE Cloud · รอบอร์ด…'; cls = 'pill sim';
+  } else {
+    txt = S.esp ? 'รอ STM32… (เช็คสาย UART/GND)' : 'ไม่เจอเซิร์ฟเวอร์'; cls = 'pill sim';
+  }
+  c.textContent = txt; c.className = cls;
+  tc.textContent = txt; tc.className = cls;
+  $('#selConn').textContent = S.online
+    ? (S.cloud ? 'เชื่อมต่อผ่าน NETPIE Cloud แล้ว ✓ ใช้เสียงจริงจาก KY-037' : 'เชื่อมต่อบอร์ดแล้ว ✓ ใช้เสียงจาก KY-037')
     : sim ? 'โหมดจำลองสำหรับนักพัฒนา: SPACE ค้าง = ค่าสุ่มแทนเสียง, Enter = ปุ่ม KY-040'
+    : (S.cloud && !S.configured) ? 'กด "ตั้งค่า NETPIE" ด้านบนเพื่อใส่ Client ID และ Token'
+    : S.cloud ? 'รอข้อมูลจาก ESP32 ผ่าน NETPIE Cloud… (ตรวจสอบว่าบอร์ดต่อ Wi-Fi และส่งขึ้น NETPIE แล้ว)'
     : 'รอเชื่อมต่อ STM32… ต้องต่อบอร์ดก่อนถึงจะเริ่มเกมได้';
   $('#simRoar').classList.toggle('hidden', !sim);
-  $('#goHint').textContent = S.online ? 'หรือกดปุ่มบน KY-040 · คำรามใส่ไมค์ KY-037'
+  $('#goHint').textContent = S.online
+    ? (S.cloud ? 'ส่งคำสั่งผ่าน NETPIE Cloud · กดปุ่ม KY-040 หรือปุ่มบนเว็บเพื่อเริ่ม' : 'หรือกดปุ่มบน KY-040 · คำรามใส่ไมค์ KY-037')
     : sim ? 'Enter = ปุ่ม KY-040 · SPACE ค้าง = ค่าสุ่มแทนเสียง' : 'บอร์ดหลุด — รอ STM32 กลับมา';
   if (S.phase === 'ready') $('#go').disabled = !(S.online || sim);
   if (S.phase === 'select') refreshSelect();
   if (S.online && !was && S.phase !== 'select') { sendCmd('GAME,1'); pushTh(); syncLed(); }
+}
+
+function renderIot(d) {
+  if (!d || typeof d.amp !== 'number') return;
+  $('#iotAmp').textContent = d.amp;
+  $('#iotPeak').textContent = d.peak ?? d.amp;
+  $('#iotWarn').textContent = d.warn ?? 200;
+  $('#iotAlert').textContent = d.alert ?? 400;
+  $('#iotEvents').textContent = d.noiseEvents ?? 0;
+  $('#iotFill').style.width = Math.min(100, (d.amp / 4095) * 100) + '%';
+  $('#iotMth').style.left = Math.min(100, ((d.alert || 400) / 4095) * 100) + '%';
+  const b = $('#iotBadge');
+  if (d.state === 2) { b.textContent = 'แดงกะพริบ · เสียงดังเกินเกณฑ์!'; b.className = 'iot-badge s2'; }
+  else if (d.state === 1) { b.textContent = 'เหลือง · เริ่มดัง (เตือน)'; b.className = 'iot-badge s1'; }
+  else { b.textContent = 'เขียว · เงียบ'; b.className = 'iot-badge s0'; }
+  if (Date.now() > S.iotLockUntil && typeof d.alert === 'number') {
+    $('#iotSlider').value = d.alert;
+    $('#iotSliderVal').textContent = d.alert;
+  }
+}
+
+function renderLeaderboard(list) {
+  const rows = (Array.isArray(list) && list.length)
+    ? list.map((r, i) => `<tr><td>${i + 1}</td><td>${String(r.name || '').replace(/[<>&]/g, '')}</td><td>${Number(r.score || 0).toLocaleString()}</td></tr>`).join('')
+    : '<tr><td colspan="3" style="color:var(--muted);text-align:center">ยังไม่มีข้อมูลอันดับ</td></tr>';
+  $('#iotLbBody').innerHTML = rows;
+  $('#selLbBody').innerHTML = rows;
 }
 
 /* Dev-only simulation (open with ?sim=1): random fake amplitude while SPACE is held.
@@ -635,8 +792,8 @@ function beginRoar() {
   if (S.online) {
     sendCmd(`ROAR,${S.th},${S.roarMs}`);
     // STM32 replies with RES,<peak>,<hold>,<pass>; fall back to web-side samples if it never arrives
-    later(() => { if (S.phase === 'roar') { S.phase = 'wait'; big('…', 'รอผลจาก STM32'); } }, S.roarMs);
-    later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'เว็บ (STM32 ไม่ตอบ)' }), S.roarMs + 1500);
+    later(() => { if (S.phase === 'roar') { S.phase = 'wait'; big('…', S.cloud ? 'รอผลจาก NETPIE…' : 'รอผลจาก STM32'); } }, S.roarMs);
+    later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'เว็บ (STM32 ไม่ตอบ)' }), S.roarMs + (S.cloud ? 3000 : 1500));
   } else {
     later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'จำลอง' }), S.roarMs);
   }
@@ -673,6 +830,25 @@ function endGame() {
     if (S.online) sendCmd('LED,G');
   } else {
     $('#sprWin').innerHTML = ''; $('#winTitle').textContent = 'เสมอ!'; $('#winSub').textContent = `${t[0]} : ${t[1]}`;
+  }
+  $('#saveNote').textContent = '';
+  if (S.cloud && !S.forceSim) {
+    $('#saveNote').textContent = 'กำลังบันทึกผลขึ้น NETPIE Cloud…';
+    fetch('/api/matches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        p1: pname(0), p2: pname(1), score1: t[0], score2: t[1],
+        winner: w >= 0 ? pname(w) : 'DRAW', rounds: S.rounds, roarMs: S.roarMs,
+      }),
+    }).then(r => r.json()).then(res => {
+      if (res.ok) {
+        $('#saveNote').textContent = 'บันทึกผลขึ้น NETPIE Cloud แล้ว ✓';
+        if (res.leaderboard) renderLeaderboard(res.leaderboard);
+      } else {
+        $('#saveNote').textContent = 'บันทึกขึ้น NETPIE ไม่สำเร็จ: ' + (res.error || '');
+      }
+    }).catch(() => { $('#saveNote').textContent = 'บันทึกขึ้น NETPIE ไม่สำเร็จ'; });
   }
   $('#end').classList.remove('hidden');
 }
@@ -738,13 +914,74 @@ function refreshSelect() {
 $('#startGame').addEventListener('click', () => {
   S.players[0].name = $('#pn0').value.trim(); S.players[1].name = $('#pn1').value.trim();
   S.rounds = +$('#optRounds').value; S.roarMs = +$('#optRoar').value;
+  $('#topbar').classList.add('hidden');
+  $('#iot').classList.add('hidden');
   $('#select').classList.add('hidden'); $('#game').classList.remove('hidden');
   buildRows(); newGame();
 });
 function toSelect() {
   clearTimers(); S.phase = 'select'; lamps('OFF'); sendCmd('LED,OFF'); sendCmd('GAME,0');
-  $('#end').classList.add('hidden'); $('#game').classList.add('hidden'); $('#select').classList.remove('hidden');
+  $('#end').classList.add('hidden'); $('#game').classList.add('hidden');
+  $('#topbar').classList.remove('hidden');
+  showView(S.view);
 }
+function showView(v) {
+  S.view = v;
+  $('#tabGame').classList.toggle('active', v === 'game');
+  $('#tabIot').classList.toggle('active', v === 'iot');
+  $('#select').classList.toggle('hidden', v !== 'game');
+  $('#iot').classList.toggle('hidden', v !== 'iot');
+}
+$('#tabGame').addEventListener('click', () => showView('game'));
+$('#tabIot').addEventListener('click', () => showView('iot'));
+
+const iotSlider = $('#iotSlider');
+iotSlider.addEventListener('input', () => {
+  S.iotLockUntil = Date.now() + 5000;
+  $('#iotSliderVal').textContent = iotSlider.value;
+});
+$('#iotApply').addEventListener('click', () => {
+  S.iotLockUntil = Date.now() + 2500;
+  sendCmd('SET_TH,' + iotSlider.value);
+});
+document.querySelectorAll('.iot-preset').forEach(b => b.addEventListener('click', () => {
+  iotSlider.value = b.dataset.v;
+  $('#iotSliderVal').textContent = b.dataset.v;
+  S.iotLockUntil = Date.now() + 2500;
+  sendCmd('SET_TH,' + b.dataset.v);
+}));
+
+$('#cfgBtn').addEventListener('click', async () => {
+  $('#cfgMsg').textContent = '';
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    const d = await r.json();
+    if (d.topic) $('#cfgTopic').value = d.topic;
+    if (d.configured) $('#cfgMsg').textContent = `กำลังใช้งาน: ${d.clientIdPreview} (${d.source})`;
+  } catch (e) {}
+  $('#cfgModal').classList.remove('hidden');
+});
+$('#cfgClose').addEventListener('click', () => $('#cfgModal').classList.add('hidden'));
+$('#cfgSave').addEventListener('click', async () => {
+  const clientId = $('#cfgCid').value.trim();
+  const token = $('#cfgTok').value.trim();
+  const topic = $('#cfgTopic').value.trim() || '@msg/deciboo/cmd';
+  if (!clientId || !token) { $('#cfgMsg').textContent = 'กรุณากรอก Client ID และ Token'; return; }
+  try {
+    const r = await fetch('/api/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, token, topic }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      $('#cfgMsg').textContent = 'บันทึกแล้ว ✓ กำลังเชื่อม NETPIE…';
+      $('#cfgTok').value = '';
+      setTimeout(() => $('#cfgModal').classList.add('hidden'), 600);
+    } else {
+      $('#cfgMsg').textContent = d.error || 'บันทึกไม่สำเร็จ';
+    }
+  } catch (e) { $('#cfgMsg').textContent = 'เชื่อมต่อ server ไม่ได้'; }
+});
 $('#quit').addEventListener('click', toSelect);
 $('#reselect').addEventListener('click', toSelect);
 $('#again').addEventListener('click', newGame);

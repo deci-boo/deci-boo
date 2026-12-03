@@ -25,11 +25,20 @@
 - `6731362121` Sukrit Kankrasang
 - `6731365021` Aut Suttitanamongkol
 
-## Firmware Structure
+## Firmware & Cloud Web App Structure
 
 - **STM32CubeIDE (`NUCLEO-F411RE`):** [`firmware/stm32/test_ky`](firmware/stm32/test_ky)
 - **ESP32-S3 (`Arduino IDE`):** [`firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino`](firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino)
-  - Copy `firmware/esp32/deci_boo_bridge/secrets.example.h` → `secrets.h` and fill in your 2.4 GHz Wi-Fi credentials before uploading.
+  - Copy `firmware/esp32/deci_boo_bridge/secrets.example.h` → `secrets.h` and fill in your 2.4 GHz Wi-Fi and NETPIE 2020 credentials (`NETPIE_CLIENT_ID`, `NETPIE_TOKEN`, `NETPIE_SECRET`) before uploading.
+  - Publishes live telemetry, IoT events, and Roar Games results (`amp`, `peak`, `warn`, `alert`, `state`, `mode`, `noise_events`, `roarSeq`/`roarPeak`/`roarHold`/`roarPass`, `btnSeq`) to NETPIE Device Shadow and receives commands (`SET_TH`, `GAME`, `LED`, `ROAR`) via `@msg/deciboo/cmd` and `@private/cmd`.
+- **Cloud-Connected Web App (NETPIE 2020):** [`web/server.py`](web/server.py) + [`web/game.html`](web/game.html)
+  - Routes **all** game & IoT traffic through NETPIE 2020 Cloud (`STM32 ↔ ESP32-S3 ↔ NETPIE 2020 ↔ web/server.py ↔ Browser`) so the web app works from any network and stores the leaderboard on NETPIE Cloud.
+  - Run locally (Python 3 stdlib only, no `pip install`):
+    ```bash
+    cp web/.env.example web/.env   # fill NETPIE_CLIENT_ID & NETPIE_TOKEN (or it auto-reads secrets.h)
+    python3 web/server.py
+    ```
+  - Open `http://localhost:8000/` in your browser (or click **ตั้งค่า NETPIE** in the top bar to enter credentials).
 
 ## Roar Games (Web Game)
 

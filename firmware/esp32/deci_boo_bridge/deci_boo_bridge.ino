@@ -19,26 +19,30 @@ int latestAlert = 400;
 int latestState = 0; // 0=QUIET, 1=WARN, 2=ALERT
 unsigned long lastStmMs = 0;
 
-// ====== Roar Games state (from STM32) ======
+// ====== Roar Games & IoT state (from STM32) ======
 int roarSeq  = 0;   // increments on every "RES,<peak>,<hold_ms>,<pass>"
 int roarPeak = 0;
 int roarHold = 0;
 int roarPass = 0;
 int btnSeq   = 0;   // increments on every "BTN" (KY-040 push in game mode)
+bool inGameMode = false;
+unsigned long noiseEvents = 0;
+int prevStmState = 0;
 unsigned long lastWifiCheckMs = 0;
 
 // ====== NETPIE 2020 (MQTT) ======
 #if !defined(NETPIE_CLIENT_ID) || !defined(NETPIE_TOKEN) || !defined(NETPIE_SECRET)
 #error "secrets.h must define NETPIE_CLIENT_ID, NETPIE_TOKEN and NETPIE_SECRET (see secrets.example.h)"
 #endif
-#define NETPIE_HOST              "mqtt.netpie.io"
-#define NETPIE_PORT              1883
-#define NETPIE_SHADOW_PERIOD_MS  5000UL  // regular upload (free quota: 500k shadow writes / month)
-#define NETPIE_MIN_GAP_MS        1000UL  // fastest upload when state or threshold changes
-#define NETPIE_RETRY_MS          5000UL  // wait between MQTT reconnect attempts
-// Cloud -> STM32 commands. Payload is plain text "SET_TH,<n>" (only this command is accepted).
+#define NETPIE_HOST                  "mqtt.netpie.io"
+#define NETPIE_PORT                  1883
+#define NETPIE_SHADOW_PERIOD_MS      2000UL  // IoT monitoring upload period
+#define NETPIE_GAME_SHADOW_PERIOD_MS  350UL  // faster upload while playing Roar Games
+#define NETPIE_MIN_GAP_MS             400UL  // fastest upload when state or threshold changes
+#define NETPIE_RETRY_MS              5000UL  // wait between MQTT reconnect attempts
+// Cloud -> STM32 commands. Accepts all whitelisted commands (SET_TH, GAME, LED, ROAR, ROAR_STOP, PING).
 //   NETPIE dashboard:           #["<device name>"].privateMsg("cmd", "SET_TH,800")  -> @private/cmd
-//   Another device in the group: publish to "@msg/deciboo/cmd"
+//   Web server (REST API) / peer: publish to "@msg/deciboo/cmd"
 #define NETPIE_TOPIC_PRIVATE_CMD "@private/cmd"
 #define NETPIE_TOPIC_MSG_CMD     "@msg/deciboo/cmd"
 
@@ -49,6 +53,9 @@ unsigned long lastShadowMs  = 0;
 int cloudPeak = 0;    // highest amp since the last shadow upload (so short spikes are not lost)
 int sentState = -1;   // last state / alert threshold uploaded (-1 = force next upload)
 int sentAlert = -1;
+int sentRoarSeq = -1;
+int sentBtnSeq  = -1;
+bool forceShadowPublish = false;
 
 static const char DASH_HTML[] = R"rawliteral(
 <!DOCTYPE html>
@@ -171,11 +178,14 @@ void handleDash() {
 
 void handleStatus() {
   bool online = (lastStmMs > 0) && ((millis() - lastStmMs) < 3000UL);
-  char json[256];
+  char json[320];
   snprintf(json, sizeof(json),
-           "{\"online\":%s,\"amp\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+           "{\"online\":%s,\"cloud\":false,\"source\":\"ESP32-LOCAL\","
+           "\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+           "\"mode\":%d,\"noiseEvents\":%lu,"
            "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,\"btnSeq\":%d}",
-           online ? "true" : "false", latestAmp, latestWarn, latestAlert, latestState,
+           online ? "true" : "false", latestAmp, cloudPeak, latestWarn, latestAlert, latestState,
+           inGameMode ? 1 : 0, noiseEvents,
            roarSeq, roarPeak, roarHold, roarPass, btnSeq);
   server.send(200, "application/json", json);
 }
@@ -199,8 +209,7 @@ void handleSet() {
   server.send(200, "application/json", resp);
 }
 
-// Generic game command relay: /api/cmd?c=LED,Y  -> "LED,Y\n" to STM32
-// Only whitelisted commands made of [A-Z0-9,_] are forwarded.
+// Generic game/IoT command whitelist: only [A-Z0-9,_] are forwarded to STM32.
 bool isAllowedCmd(const String &c) {
   if (c.length() == 0 || c.length() > 32) return false;
   for (size_t i = 0; i < c.length(); i++) {
@@ -211,16 +220,36 @@ bool isAllowedCmd(const String &c) {
          c.startsWith("ROAR,") || c == "ROAR_STOP" || c == "PING";
 }
 
+bool forwardCmdToStm32(const String &rawCmd, const char *source) {
+  String c = rawCmd;
+  c.trim();
+  if (!isAllowedCmd(c)) return false;
+
+  if (c.startsWith("SET_TH,")) {
+    int th = c.substring(7).toInt();
+    if (th < 100) th = 100;
+    if (th > 4000) th = 4000;
+    c = "SET_TH," + String(th);
+  } else if (c == "GAME,1") {
+    inGameMode = true;
+    forceShadowPublish = true;
+  } else if (c == "GAME,0") {
+    inGameMode = false;
+    forceShadowPublish = true;
+  }
+
+  Serial1.print(c);
+  Serial1.print('\n');
+  Serial.printf("[%s -> STM32] %s\n", source, c.c_str());
+  return true;
+}
+
 void handleCmd() {
   String c = server.hasArg("c") ? server.arg("c") : "";
-  c.trim();
-  if (!isAllowedCmd(c)) {
+  if (!forwardCmdToStm32(c, "WEB")) {
     server.send(400, "application/json", "{\"ok\":false}");
     return;
   }
-  Serial1.print(c);
-  Serial1.print('\n');
-  Serial.printf("[WEB -> STM32] %s\n", c.c_str());
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -245,23 +274,15 @@ void connectWiFi() {
 
 // ---------- NETPIE: cloud -> STM32 ----------
 void onMqttMessage(char *topic, byte *payload, unsigned int len) {
-  char msg[40];
+  char msg[64];
   if (len >= sizeof(msg)) return;
   memcpy(msg, payload, len);
   msg[len] = '\0';
   Serial.printf("[NETPIE] %s: %s\n", topic, msg);
 
-  int th;
-  if (sscanf(msg, "SET_TH,%d", &th) != 1) {
-    Serial.println("[NETPIE] ignored (only \"SET_TH,<n>\" is allowed)");
-    return;
+  if (!forwardCmdToStm32(String(msg), "CLOUD")) {
+    Serial.println("[NETPIE] ignored (not in allowed command whitelist)");
   }
-  if (th < 100) th = 100;
-  if (th > 4000) th = 4000;
-  Serial1.print("SET_TH,");
-  Serial1.print(th);
-  Serial1.print('\n');
-  Serial.printf("[CLOUD -> STM32] SET_TH,%d\n", th);
 }
 
 // ---------- NETPIE: STM32 -> cloud (device shadow) ----------
@@ -269,18 +290,31 @@ void netpiePublishShadow() {
   if (lastStmMs == 0) return;  // nothing received from STM32 yet
   unsigned long now = millis();
   unsigned long gap = now - lastShadowMs;
+
+  bool urgent = forceShadowPublish || (roarSeq != sentRoarSeq) || (btnSeq != sentBtnSeq);
   bool changed = (latestState != sentState) || (latestAlert != sentAlert);
-  if (gap < NETPIE_SHADOW_PERIOD_MS && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
+  unsigned long period = inGameMode ? NETPIE_GAME_SHADOW_PERIOD_MS : NETPIE_SHADOW_PERIOD_MS;
+
+  if (!urgent && gap < period && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
 
   bool stmOnline = (now - lastStmMs) < 3000UL;
-  char json[160];
+  char json[320];
   snprintf(json, sizeof(json),
-           "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,\"stm\":%d}}",
-           latestAmp, cloudPeak, latestWarn, latestAlert, latestState, stmOnline ? 1 : 0);
+           "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
+           "\"stm\":%d,\"mode\":%d,\"noise_events\":%lu,"
+           "\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,"
+           "\"btnSeq\":%d,\"uptime\":%lu}}",
+           latestAmp, cloudPeak, latestWarn, latestAlert, latestState,
+           stmOnline ? 1 : 0, inGameMode ? 1 : 0, noiseEvents,
+           roarSeq, roarPeak, roarHold, roarPass,
+           btnSeq, now);
   if (mqtt.publish("@shadow/data/update", json)) {
     lastShadowMs = now;
     sentState = latestState;
     sentAlert = latestAlert;
+    sentRoarSeq = roarSeq;
+    sentBtnSeq = btnSeq;
+    forceShadowPublish = false;
     cloudPeak = 0;
   }
 }
@@ -300,6 +334,7 @@ void netpieLoop() {
     mqtt.subscribe(NETPIE_TOPIC_PRIVATE_CMD);
     mqtt.subscribe(NETPIE_TOPIC_MSG_CMD);
     sentState = -1;  // upload a fresh shadow right after (re)connecting
+    forceShadowPublish = true;
   }
   mqtt.loop();
   netpiePublishShadow();
@@ -322,7 +357,7 @@ void setup() {
 
   mqtt.setServer(NETPIE_HOST, NETPIE_PORT);
   mqtt.setCallback(onMqttMessage);
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(1024);
   mqtt.setSocketTimeout(5);  // seconds; limits how long a failed connect can block loop()
 }
 
@@ -344,6 +379,10 @@ void loop() {
             latestState = state;
             lastStmMs   = millis();
             if (amp > cloudPeak) cloudPeak = amp;
+            if (!inGameMode && state == 2 && prevStmState < 2) {
+              noiseEvents++;
+            }
+            prevStmState = state;
           }
         } else if (stmLine.startsWith("RES,")) {
           int peak, hold, pass;

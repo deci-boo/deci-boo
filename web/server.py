@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""
+Deci-Boo! Local Cloud-Connected Web Server (NETPIE 2020 Bridge)
+
+Serves web/game.html locally (default: http://localhost:8000) and routes ALL
+hardware telemetry & game commands through NETPIE 2020 Cloud REST API:
+
+  STM32 <-> ESP32-S3 <--(MQTT)--> NETPIE 2020 Cloud <--(REST API)--> server.py <-> Browser
+
+Zero external dependencies (Python 3 standard library only).
+
+Credential loading order:
+  1. CLI args (--client-id / --token)
+  2. Environment variables (NETPIE_CLIENT_ID / NETPIE_TOKEN)
+  3. web/.env
+  4. firmware/esp32/deci_boo_bridge/secrets.h (auto-detected if present)
+  5. Web UI Settings modal (saved to web/.env)
+"""
+
+import argparse
+import json
+import os
+import re
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = Path(__file__).resolve().parent
+GAME_HTML_PATH = WEB_DIR / "game.html"
+ENV_PATH = WEB_DIR / ".env"
+SECRETS_H_PATH = ROOT_DIR / "firmware" / "esp32" / "deci_boo_bridge" / "secrets.h"
+
+NETPIE_SHADOW_URL = "https://api.netpie.io/v2/device/shadow/data"
+NETPIE_MSG_URL = "https://api.netpie.io/v2/device/message"
+DEFAULT_CMD_TOPIC = "@msg/deciboo/cmd"
+
+ALLOWED_CMD_RE = re.compile(r"^[A-Z0-9,_]{1,32}$")
+ONLINE_STALE_MS = 12000  # ESP32 publishes every 2s (IoT) or 0.35s (Game)
+SHADOW_CACHE_TTL_S = 0.15
+
+SSL_CTX = ssl.create_default_context()
+
+
+class Config:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.client_id = ""
+        self.token = ""
+        self.cmd_topic = DEFAULT_CMD_TOPIC
+        self.source = "none"
+
+    def configured(self) -> bool:
+        with self.lock:
+            return bool(
+                self.client_id
+                and self.token
+                and not self.client_id.startswith("YOUR_")
+                and not self.token.startswith("YOUR_")
+            )
+
+    def auth_header(self) -> str:
+        with self.lock:
+            return f"Device {self.client_id}:{self.token}"
+
+    def preview(self) -> dict:
+        with self.lock:
+            cid = self.client_id
+            masked = f"{cid[:6]}...{cid[-4:]}" if len(cid) > 12 else ("set" if cid else "")
+            ok = bool(
+                self.client_id
+                and self.token
+                and not self.client_id.startswith("YOUR_")
+                and not self.token.startswith("YOUR_")
+            )
+            return {
+                "configured": ok,
+                "clientIdPreview": masked if ok else "",
+                "topic": self.cmd_topic,
+                "source": self.source,
+            }
+
+    def set(self, client_id: str, token: str, cmd_topic: str = "", source: str = "runtime"):
+        with self.lock:
+            self.client_id = client_id.strip()
+            self.token = token.strip()
+            if cmd_topic.strip():
+                self.cmd_topic = cmd_topic.strip()
+            self.source = source
+
+
+CONFIG = Config()
+SHADOW_CACHE = {"ts": 0.0, "payload": None, "err": None}
+SHADOW_LOCK = threading.Lock()
+
+
+def parse_env_file(path: Path) -> dict:
+    vals = {}
+    if not path.is_file():
+        return vals
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        vals[k.strip()] = v.strip().strip('"').strip("'")
+    return vals
+
+
+def parse_secrets_h(path: Path) -> dict:
+    vals = {}
+    if not path.is_file():
+        return vals
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    for key in ("NETPIE_CLIENT_ID", "NETPIE_TOKEN", "NETPIE_SECRET"):
+        m = re.search(rf'#define\s+{key}\s+"([^"]*)"', text)
+        if m:
+            vals[key] = m.group(1).strip()
+    return vals
+
+
+def load_credentials(cli_client_id: str = "", cli_token: str = "", cli_topic: str = ""):
+    if cli_client_id and cli_token:
+        CONFIG.set(cli_client_id, cli_token, cli_topic or DEFAULT_CMD_TOPIC, "cli")
+        return
+
+    env_cid = os.environ.get("NETPIE_CLIENT_ID", "").strip()
+    env_tok = os.environ.get("NETPIE_TOKEN", "").strip()
+    env_top = os.environ.get("NETPIE_CMD_TOPIC", "").strip()
+    if env_cid and env_tok:
+        CONFIG.set(env_cid, env_tok, cli_topic or env_top or DEFAULT_CMD_TOPIC, "env")
+        return
+
+    dotenv = parse_env_file(ENV_PATH)
+    if dotenv.get("NETPIE_CLIENT_ID") and dotenv.get("NETPIE_TOKEN"):
+        CONFIG.set(
+            dotenv["NETPIE_CLIENT_ID"],
+            dotenv["NETPIE_TOKEN"],
+            cli_topic or dotenv.get("NETPIE_CMD_TOPIC", DEFAULT_CMD_TOPIC),
+            "web/.env",
+        )
+        return
+
+    secrets = parse_secrets_h(SECRETS_H_PATH)
+    if secrets.get("NETPIE_CLIENT_ID") and secrets.get("NETPIE_TOKEN"):
+        CONFIG.set(
+            secrets["NETPIE_CLIENT_ID"],
+            secrets["NETPIE_TOKEN"],
+            cli_topic or DEFAULT_CMD_TOPIC,
+            "secrets.h",
+        )
+
+
+def save_env_file(client_id: str, token: str, topic: str):
+    content = (
+        "# Auto-saved by web/server.py (gitignored)\n"
+        f"NETPIE_CLIENT_ID={client_id}\n"
+        f"NETPIE_TOKEN={token}\n"
+        f"NETPIE_CMD_TOPIC={topic}\n"
+    )
+    ENV_PATH.write_text(content, encoding="utf-8")
+
+
+def is_allowed_cmd(cmd: str) -> bool:
+    if not ALLOWED_CMD_RE.match(cmd):
+        return False
+    return (
+        cmd.startswith("SET_TH,")
+        or cmd.startswith("GAME,")
+        or cmd.startswith("LED,")
+        or cmd.startswith("ROAR,")
+        or cmd in ("ROAR_STOP", "PING")
+    )
+
+
+def netpie_request(method: str, url: str, body: bytes = None, content_type: str = None, timeout: float = 5.0):
+    headers = {"Authorization": CONFIG.auth_header()}
+    if content_type:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+        return resp.status, resp.read().decode("utf-8", errors="replace")
+
+
+def fetch_shadow(force: bool = False):
+    now = time.time()
+    with SHADOW_LOCK:
+        if not force and SHADOW_CACHE["payload"] is not None and (now - SHADOW_CACHE["ts"]) < SHADOW_CACHE_TTL_S:
+            return SHADOW_CACHE["payload"], None
+
+    if not CONFIG.configured():
+        return None, "NETPIE credentials not configured"
+
+    try:
+        _, raw = netpie_request("GET", NETPIE_SHADOW_URL, timeout=4.0)
+        parsed = json.loads(raw)
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:200]
+        return None, f"NETPIE HTTP {e.code}: {err_body}"
+    except Exception as e:
+        return None, f"NETPIE connection error: {e}"
+
+    with SHADOW_LOCK:
+        SHADOW_CACHE["ts"] = time.time()
+        SHADOW_CACHE["payload"] = parsed
+        SHADOW_CACHE["err"] = None
+    return parsed, None
+
+
+def build_status_from_shadow(shadow: dict) -> dict:
+    data = shadow.get("data") if isinstance(shadow.get("data"), dict) else {}
+    now_ms = int(time.time() * 1000)
+
+    modified = shadow.get("modified") or shadow.get("timestamp") or 0
+    try:
+        modified = int(modified)
+    except (TypeError, ValueError):
+        modified = 0
+    if 0 < modified < 10**12:
+        modified *= 1000  # convert seconds -> ms if needed
+
+    age_ms = (now_ms - modified) if modified > 0 else 999999
+    stm_flag = int(data.get("stm", 0) or 0)
+    online = bool(stm_flag) and (age_ms < ONLINE_STALE_MS)
+
+    leaderboard = data.get("leaderboard")
+    if not isinstance(leaderboard, list):
+        leaderboard = []
+
+    return {
+        "online": online,
+        "cloud": True,
+        "configured": True,
+        "source": "NETPIE",
+        "shadowAgeMs": max(0, age_ms),
+        "amp": int(data.get("amp", 0) or 0),
+        "peak": int(data.get("peak", 0) or 0),
+        "warn": int(data.get("warn", 200) or 200),
+        "alert": int(data.get("alert", 400) or 400),
+        "state": int(data.get("state", 0) or 0),
+        "mode": int(data.get("mode", 0) or 0),
+        "noiseEvents": int(data.get("noise_events", 0) or 0),
+        "roarSeq": int(data.get("roarSeq", 0) or 0),
+        "roarPeak": int(data.get("roarPeak", 0) or 0),
+        "roarHold": int(data.get("roarHold", 0) or 0),
+        "roarPass": int(data.get("roarPass", 0) or 0),
+        "btnSeq": int(data.get("btnSeq", 0) or 0),
+        "leaderboard": leaderboard,
+        "lastMatch": data.get("lastMatch"),
+    }
+
+
+def publish_cmd_to_netpie(cmd: str):
+    if not CONFIG.configured():
+        return False, "NETPIE credentials not configured"
+    topic = CONFIG.cmd_topic
+    url = f"{NETPIE_MSG_URL}?topic={urllib.parse.quote(topic, safe='')}"
+    try:
+        status, _ = netpie_request("PUT", url, body=cmd.encode("utf-8"), content_type="text/plain", timeout=4.0)
+        print(f"[WEB -> NETPIE] {cmd} ({topic}) -> HTTP {status}", flush=True)
+        return True, None
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:200]
+        print(f"[WEB -> NETPIE] {cmd} FAILED: HTTP {e.code} {err_body}", flush=True)
+        return False, f"NETPIE HTTP {e.code}: {err_body}"
+    except Exception as e:
+        print(f"[WEB -> NETPIE] {cmd} ERROR: {e}", flush=True)
+        return False, str(e)
+
+
+def save_match_to_netpie(match: dict):
+    shadow, err = fetch_shadow(force=True)
+    if err:
+        return None, err
+
+    data = shadow.get("data") if isinstance(shadow.get("data"), dict) else {}
+    existing = data.get("leaderboard")
+    if not isinstance(existing, list):
+        existing = []
+
+    best_by_name = {}
+    for entry in existing:
+        if isinstance(entry, dict) and entry.get("name"):
+            name = str(entry["name"]).strip()[:20]
+            score = int(entry.get("score", 0) or 0)
+            if name and (name not in best_by_name or score > best_by_name[name]):
+                best_by_name[name] = score
+
+    for key_name, key_score in (("p1", "score1"), ("p2", "score2")):
+        name = str(match.get(key_name, "")).strip()[:20]
+        score = int(match.get(key_score, 0) or 0)
+        if name and score > 0:
+            if name not in best_by_name or score > best_by_name[name]:
+                best_by_name[name] = score
+
+    sorted_lb = sorted(
+        [{"name": k, "score": v} for k, v in best_by_name.items()],
+        key=lambda x: (-x["score"], x["name"]),
+    )[:10]
+
+    lb_text = "\n".join(f"{i+1}. {r['name']} — {r['score']}" for i, r in enumerate(sorted_lb))
+    last_match = {
+        "p1": str(match.get("p1", "P1"))[:20],
+        "p2": str(match.get("p2", "P2"))[:20],
+        "score1": int(match.get("score1", 0) or 0),
+        "score2": int(match.get("score2", 0) or 0),
+        "winner": str(match.get("winner", ""))[:20],
+        "ts": int(time.time()),
+    }
+
+    payload = json.dumps(
+        {
+            "data": {
+                "leaderboard": sorted_lb,
+                "leaderboard_text": lb_text,
+                "lastMatch": last_match,
+            }
+        }
+    ).encode("utf-8")
+
+    try:
+        status, _ = netpie_request(
+            "PUT", NETPIE_SHADOW_URL, body=payload, content_type="application/json", timeout=5.0
+        )
+        print(f"[MATCH -> NETPIE] Saved match ({last_match['p1']} {last_match['score1']} vs {last_match['p2']} {last_match['score2']}) -> HTTP {status}", flush=True)
+        with SHADOW_LOCK:
+            SHADOW_CACHE["ts"] = 0.0
+        return {"ok": True, "leaderboard": sorted_lb, "lastMatch": last_match}, None
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:200]
+        return None, f"NETPIE HTTP {e.code}: {err_body}"
+    except Exception as e:
+        return None, str(e)
+
+
+class DeciBooHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        # Suppress noisy /api/status polling logs; commands & errors are printed explicitly.
+        if args and "/api/status" in str(args[0]):
+            return
+        super().log_message(fmt, *args)
+
+    def send_json(self, obj: dict, code: int = 200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > 65536:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if path in ("/", "/index.html", "/game.html"):
+            if not GAME_HTML_PATH.is_file():
+                self.send_error(404, "web/game.html not found")
+                return
+            html = GAME_HTML_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+            return
+
+        if path == "/api/config":
+            self.send_json(CONFIG.preview())
+            return
+
+        if path == "/api/status":
+            if not CONFIG.configured():
+                self.send_json(
+                    {
+                        "online": False,
+                        "cloud": True,
+                        "configured": False,
+                        "source": "NETPIE",
+                        "error": "NETPIE credentials not configured",
+                    }
+                )
+                return
+            shadow, err = fetch_shadow()
+            if err:
+                self.send_json(
+                    {
+                        "online": False,
+                        "cloud": True,
+                        "configured": True,
+                        "source": "NETPIE",
+                        "error": err,
+                    }
+                )
+                return
+            self.send_json(build_status_from_shadow(shadow))
+            return
+
+        if path == "/api/cmd":
+            cmd = (qs.get("c", [""])[0]).strip()
+            if not is_allowed_cmd(cmd):
+                self.send_json({"ok": False, "error": "Invalid command"}, code=400)
+                return
+            ok, err = publish_cmd_to_netpie(cmd)
+            if not ok:
+                self.send_json({"ok": False, "error": err}, code=502)
+                return
+            self.send_json({"ok": True, "cmd": cmd, "via": "NETPIE"})
+            return
+
+        if path == "/api/set":
+            raw_th = (qs.get("th", [""])[0]).strip()
+            try:
+                th = max(100, min(4000, int(raw_th)))
+            except ValueError:
+                self.send_json({"ok": False, "error": "Invalid threshold"}, code=400)
+                return
+            ok, err = publish_cmd_to_netpie(f"SET_TH,{th}")
+            if not ok:
+                self.send_json({"ok": False, "error": err}, code=502)
+                return
+            self.send_json({"ok": True, "alert": th, "via": "NETPIE"})
+            return
+
+        if path == "/api/leaderboard":
+            shadow, err = fetch_shadow()
+            if err:
+                self.send_json({"leaderboard": [], "error": err}, code=200)
+                return
+            status = build_status_from_shadow(shadow)
+            self.send_json({"leaderboard": status["leaderboard"], "lastMatch": status["lastMatch"]})
+            return
+
+        self.send_error(404, "Not Found")
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        if path == "/api/config":
+            body = self.read_json_body()
+            cid = str(body.get("clientId", "")).strip()
+            tok = str(body.get("token", "")).strip()
+            top = str(body.get("topic", DEFAULT_CMD_TOPIC)).strip() or DEFAULT_CMD_TOPIC
+            if not cid or not tok:
+                self.send_json({"ok": False, "error": "Client ID and Token are required"}, code=400)
+                return
+            CONFIG.set(cid, tok, top, "web-ui")
+            try:
+                save_env_file(cid, tok, top)
+            except OSError as e:
+                print(f"[WARN] Could not write web/.env: {e}", flush=True)
+            with SHADOW_LOCK:
+                SHADOW_CACHE["ts"] = 0.0
+            self.send_json({"ok": True, **CONFIG.preview()})
+            return
+
+        if path == "/api/cmd":
+            body = self.read_json_body()
+            cmd = str(body.get("c", "")).strip()
+            if not is_allowed_cmd(cmd):
+                self.send_json({"ok": False, "error": "Invalid command"}, code=400)
+                return
+            ok, err = publish_cmd_to_netpie(cmd)
+            if not ok:
+                self.send_json({"ok": False, "error": err}, code=502)
+                return
+            self.send_json({"ok": True, "cmd": cmd, "via": "NETPIE"})
+            return
+
+        if path == "/api/matches":
+            body = self.read_json_body()
+            res, err = save_match_to_netpie(body)
+            if err:
+                self.send_json({"ok": False, "error": err}, code=502)
+                return
+            self.send_json(res)
+            return
+
+        self.send_error(404, "Not Found")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Deci-Boo! NETPIE 2020 Cloud Web Server")
+    parser.add_argument("--host", default="0.0.0.0", help="Host to bind (default: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")), help="Port (default: 8000)")
+    parser.add_argument("--client-id", default="", help="NETPIE 2020 Device Client ID")
+    parser.add_argument("--token", default="", help="NETPIE 2020 Device Token")
+    parser.add_argument("--topic", default="", help=f"NETPIE command topic (default: {DEFAULT_CMD_TOPIC})")
+    args = parser.parse_args()
+
+    load_credentials(args.client_id, args.token, args.topic)
+    info = CONFIG.preview()
+
+    print("=" * 60)
+    print("  Deci-Boo! Cloud Web Server (NETPIE 2020 Bridge)")
+    print(f"  Open in browser: http://localhost:{args.port}/")
+    if info["configured"]:
+        print(f"  NETPIE Device  : {info['clientIdPreview']} (loaded from {info['source']})")
+        print(f"  Command Topic  : {info['topic']}")
+    else:
+        print("  NETPIE Device  : NOT CONFIGURED YET")
+        print("  -> Set via UI (gear icon), web/.env, or secrets.h")
+    print("=" * 60, flush=True)
+
+    srv = ThreadingHTTPServer((args.host, args.port), DeciBooHandler)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down...")
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -25,3 +25,5 @@ Release/
 build/
 **/secrets.h
 **/wifi_config.h
+.env
+web/.env
