@@ -33,6 +33,12 @@ int roarPeak = 0;
 int roarHold = 0;
 int roarPass = 0;
 int btnSeq   = 0;   // increments on every "BTN" (KY-040 push in game mode)
+String pendingRoarMatch;
+int pendingRoarThreshold = 0;
+int pendingRoarDuration = 0;
+String resultMatch;
+int resultThreshold = 0;
+int resultDuration = 0;
 unsigned long lastWifiCheckMs = 0;
 
 // ====== NETPIE 2020 (MQTT) ======
@@ -41,10 +47,11 @@ unsigned long lastWifiCheckMs = 0;
 #endif
 #define NETPIE_HOST              "mqtt.netpie.io"
 #define NETPIE_PORT              1883
-#define NETPIE_SHADOW_PERIOD_MS  5000UL  // regular upload (free quota: 500k shadow writes / month)
+#define NETPIE_SHADOW_PERIOD_MS  2000UL
+#define NETPIE_GAME_PERIOD_MS    350UL
 #define NETPIE_MIN_GAP_MS        1000UL  // fastest upload when state or threshold changes
 #define NETPIE_RETRY_MS          5000UL  // wait between MQTT reconnect attempts
-// Cloud -> STM32 commands. Payload is plain text "SET_TH,<n>" (only this command is accepted).
+// Cloud game commands use "<match id>|<command>". Dashboard thresholds use plain SET_TH.
 //   NETPIE dashboard:           #["<device name>"].privateMsg("cmd", "SET_TH,800")  -> @private/cmd
 //   Another device in the group: publish to "@msg/deciboo/cmd"
 #define NETPIE_TOPIC_PRIVATE_CMD "@private/cmd"
@@ -60,8 +67,9 @@ int sentAlert = -1;
 int sentMode = -2;
 bool sentOnline = false;
 unsigned long sentEvents = 0;
-bool leaderboardPending = true;
-unsigned long lastLeaderboardTryMs = 0;
+int sentRoarSeq = -1;
+int sentBtnSeq = -1;
+String sentGameSession;
 
 bool stmOnline() {
   return lastStmMs != 0 && millis() - lastStmMs < 3000UL;
@@ -145,37 +153,34 @@ bool isAllowedCmd(const String &c) {
          c.startsWith("ROAR,") || c == "ROAR_STOP" || c == "PING";
 }
 
-void handleCmd() {
-  String c = server.hasArg("c") ? server.arg("c") : "";
-  c.trim();
-  if (!isAllowedCmd(c)) {
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-  if (!stmOnline() && c != "PING") {
-    server.send(503, "application/json", "{\"ok\":false}");
-    return;
-  }
+int forwardCommand(const String &c, const String &match, const char *source) {
+  if (!isAllowedCmd(c)) return 400;
+  if (!stmOnline() && c != "PING") return 503;
   if (c.startsWith("SET_TH,")) {
-    if (!monitorThresholdAvailable()) {
-      server.send(409, "application/json", "{\"ok\":false}");
-      return;
-    }
+    if (!monitorThresholdAvailable()) return 409;
   } else if (c != "PING") {
-    String match = server.arg("match");
     if ((!match.isEmpty() && !validMatchId(match)) ||
         (!gameSession.isEmpty() && match != gameSession) ||
-        (c == "GAME,1" && !match.isEmpty() && gameSession.isEmpty() && latestMode != 0)) {
-      server.send(409, "application/json", "{\"ok\":false}");
-      return;
-    }
+        (!match.isEmpty() && gameSession.isEmpty() && (c != "GAME,1" || latestMode != 0))) return 409;
     if (c == "GAME,1" && !match.isEmpty()) gameSession = match;
     if (!gameSession.isEmpty()) lastGameRequestMs = millis();
+    if (c.startsWith("ROAR,") || c == "ROAR_STOP" || c == "GAME,0") {
+      pendingRoarMatch = "";
+      pendingRoarThreshold = 0;
+      pendingRoarDuration = 0;
+    }
   }
   Serial1.print(c);
   Serial1.print('\n');
-  Serial.printf("[WEB -> STM32] %s\n", c.c_str());
-  server.send(200, "application/json", "{\"ok\":true}");
+  Serial.printf("[%s -> STM32] %s\n", source, c.c_str());
+  return 200;
+}
+
+void handleCmd() {
+  String c = server.arg("c");
+  c.trim();
+  int status = forwardCommand(c, server.arg("match"), "WEB");
+  server.send(status, "application/json", status == 200 ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 int matchNumber(const char *key, int maximum) {
@@ -226,8 +231,6 @@ void handleMatchResult() {
 
   switch (saveGameResult(match)) {
     case SaveMatchResult::saved:
-      leaderboardPending = true;
-      lastLeaderboardTryMs = 0;
       server.send(201, "application/json", "{\"ok\":true}");
       break;
     case SaveMatchResult::duplicate:
@@ -273,24 +276,27 @@ void connectWiFi() {
 
 // ---------- NETPIE: cloud -> STM32 ----------
 void onMqttMessage(char *topic, byte *payload, unsigned int len) {
-  char msg[40];
+  char msg[66];
   if (len >= sizeof(msg)) return;
   memcpy(msg, payload, len);
   msg[len] = '\0';
-  Serial.printf("[NETPIE] %s: %s\n", topic, msg);
-
-  int th;
-  if (sscanf(msg, "SET_TH,%d", &th) != 1) {
-    Serial.println("[NETPIE] ignored (only \"SET_TH,<n>\" is allowed)");
-    return;
+  String command(msg);
+  command.trim();
+  String match;
+  int separator = command.indexOf('|');
+  if (separator >= 0) {
+    if (strcmp(topic, NETPIE_TOPIC_MSG_CMD) != 0) return;
+    match = command.substring(0, separator);
+    if (!validMatchId(match)) return;
+    command = command.substring(separator + 1);
+  } else if (command != "PING") {
+    int threshold;
+    char suffix;
+    if (sscanf(command.c_str(), "SET_TH,%d%c", &threshold, &suffix) != 1) return;
+    command = "SET_TH," + String(constrain(threshold, 100, 4000));
   }
-  if (!monitorThresholdAvailable()) return;
-  if (th < 100) th = 100;
-  if (th > 4000) th = 4000;
-  Serial1.print("SET_TH,");
-  Serial1.print(th);
-  Serial1.print('\n');
-  Serial.printf("[CLOUD -> STM32] SET_TH,%d\n", th);
+  int status = forwardCommand(command, match, "CLOUD");
+  if (status != 200) Serial.printf("[NETPIE] Command rejected: %d\n", status);
 }
 
 // ---------- NETPIE: STM32 -> cloud (device shadow) ----------
@@ -299,24 +305,30 @@ void netpiePublishShadow() {
   unsigned long gap = now - lastShadowMs;
   bool online = stmOnline();
   bool monitoring = online && latestMode == 0;
-  bool changed = latestMode != sentMode || online != sentOnline ||
-                 (monitoring && (latestState != sentState || latestAlert != sentAlert ||
-                                 noiseEvents != sentEvents));
-  if (gap < NETPIE_MIN_GAP_MS ||
-      (!changed && (!monitoring || gap < NETPIE_SHADOW_PERIOD_MS))) return;
+  bool playing = online && latestMode == 1;
+  bool urgent = latestMode != sentMode || online != sentOnline || gameSession != sentGameSession ||
+                roarSeq != sentRoarSeq || btnSeq != sentBtnSeq;
+  bool changed = monitoring && (latestState != sentState || latestAlert != sentAlert ||
+                                noiseEvents != sentEvents);
+  unsigned long period = playing ? NETPIE_GAME_PERIOD_MS : NETPIE_SHADOW_PERIOD_MS;
+  if (!urgent && gap < period && !(changed && gap >= NETPIE_MIN_GAP_MS)) return;
 
-  char json[256];
+  char json[768];
+  char monitorFields[64] = "";
   if (monitoring) {
-    snprintf(json, sizeof(json),
-             "{\"data\":{\"amp\":%d,\"peak\":%d,\"warn\":%d,\"alert\":%d,\"state\":%d,"
-             "\"stm\":1,\"mode\":0,\"monitor_active\":1,\"noise_events\":%lu}}",
-             latestAmp, cloudPeak, latestWarn, latestAlert, latestState, noiseEvents);
+    snprintf(monitorFields, sizeof(monitorFields), "\"amp\":%d,\"peak\":%d,", latestAmp, cloudPeak);
   } else {
-    snprintf(json, sizeof(json),
-             "{\"data\":{\"stm\":%d,\"mode\":%d,\"monitor_active\":0,\"noise_events\":%lu},"
-             "\"store\":false,\"trigger\":false}",
-             online ? 1 : 0, latestMode, noiseEvents);
+    snprintf(monitorFields, sizeof(monitorFields), "\"gameAmp\":%d,", playing ? latestAmp : 0);
   }
+  snprintf(json, sizeof(json),
+           "{\"data\":{%s\"warn\":%d,\"alert\":%d,\"state\":%d,\"stm\":%d,\"mode\":%d,"
+           "\"monitor_active\":%d,\"noise_events\":%lu,\"game_encoder_steps\":%lu,"
+           "\"game_session\":\"%s\",\"roarSeq\":%d,\"roarPeak\":%d,\"roarHold\":%d,\"roarPass\":%d,"
+           "\"roar_match\":\"%s\",\"roar_threshold\":%d,\"roar_duration\":%d,\"btnSeq\":%d,\"uptime\":%lu}%s}",
+           monitorFields, latestWarn, latestAlert, latestState, online ? 1 : 0, latestMode,
+           monitoring ? 1 : 0, noiseEvents, gameEncoderSteps, gameSession.c_str(),
+           roarSeq, roarPeak, roarHold, roarPass, resultMatch.c_str(), resultThreshold, resultDuration,
+           btnSeq, now, monitoring ? "" : ",\"store\":false,\"trigger\":false");
   if (mqtt.publish("@shadow/data/update", json)) {
     lastShadowMs = now;
     sentState = latestState;
@@ -324,19 +336,11 @@ void netpiePublishShadow() {
     sentMode = latestMode;
     sentOnline = online;
     sentEvents = noiseEvents;
+    sentRoarSeq = roarSeq;
+    sentBtnSeq = btnSeq;
+    sentGameSession = gameSession;
     cloudPeak = 0;
   }
-}
-
-void netpiePublishLeaderboard() {
-  if (!leaderboardPending || !hasGameResults()) return;
-  unsigned long now = millis();
-  if (lastLeaderboardTryMs != 0 && now - lastLeaderboardTryMs < NETPIE_RETRY_MS) return;
-  lastLeaderboardTryMs = now;
-  String payload = "{\"data\":";
-  payload += gameLeaderboard();
-  payload += ",\"store\":false,\"trigger\":false}";
-  if (mqtt.publish("@shadow/data/update", payload.c_str())) leaderboardPending = false;
 }
 
 // Call every loop(): keeps the MQTT link alive and reconnects without blocking for long.
@@ -354,12 +358,9 @@ void netpieLoop() {
     mqtt.subscribe(NETPIE_TOPIC_PRIVATE_CMD);
     mqtt.subscribe(NETPIE_TOPIC_MSG_CMD);
     sentMode = -2;  // force a fresh status after (re)connecting
-    leaderboardPending = true;
-    lastLeaderboardTryMs = 0;
   }
   mqtt.loop();
   netpiePublishShadow();
-  netpiePublishLeaderboard();
 }
 
 void setup() {
@@ -415,12 +416,25 @@ void loop() {
             if (mode == 0) cloudPeak = max(cloudPeak, amp);
             else cloudPeak = 0;
           }
+        } else if (stmLine.startsWith("ACK,ROAR,")) {
+          int threshold, duration;
+          if (sscanf(stmLine.c_str(), "ACK,ROAR,%d,%d", &threshold, &duration) == 2) {
+            pendingRoarMatch = gameSession;
+            pendingRoarThreshold = threshold;
+            pendingRoarDuration = duration;
+          }
         } else if (stmLine.startsWith("RES,")) {
           int peak, hold, pass;
           if (sscanf(stmLine.c_str(), "RES,%d,%d,%d", &peak, &hold, &pass) == 3) {
             roarPeak = peak;
             roarHold = hold;
             roarPass = pass;
+            resultMatch = pendingRoarMatch;
+            resultThreshold = pendingRoarThreshold;
+            resultDuration = pendingRoarDuration;
+            pendingRoarMatch = "";
+            pendingRoarThreshold = 0;
+            pendingRoarDuration = 0;
             roarSeq++;
           }
         } else if (stmLine == "BTN") {

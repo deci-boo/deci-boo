@@ -32,7 +32,21 @@
   - Install `PubSubClient`. Copy `secrets.example.h` to `secrets.h` in the sketch directory and fill in the 2.4 GHz Wi-Fi and NETPIE Device credentials.
   - Flash both boards for shared mode and event counts. Use `ESP32S3 Dev Module` with `USB CDC On Boot` enabled for the native USB Serial Monitor.
 
-## Web app
+## Web app through NETPIE
+
+Flash both boards from the same revision. From the repository root, run:
+
+```sh
+python3 web/server.py
+```
+
+Open `http://localhost:8000/` and look for **NETPIE Cloud · STM32 Online**. The Python server reads the NETPIE Client ID and Device Token from the sketch's `secrets.h`, environment variables or `web/.env` (use `web/.env.example` as a template). The REST command topic is `deciboo/cmd`; the ESP32 subscribes to `@msg/deciboo/cmd` over MQTT.
+
+Both tabs use the same path: browser → Python server → NETPIE → ESP32 → STM32 for commands, and the reverse for status and game results. The browser and ESP32 can use different Internet connections. Use the cloud page for the cross-network demo.
+
+Cloud Ranked scores are calculated by the Python server from six STM32 results belonging to the same match and stored in the NETPIE Device Shadow. During a game, the ESP32 publishes game status to Shadow without recording the game sound in the IoT Feed.
+
+## Web app on the local network
 
 Open `http://<ESP32-IP>/` using the address printed in the ESP32 Serial Monitor at 115200. The old `/dash` link redirects here.
 
@@ -61,11 +75,11 @@ Each message ends with `\n`.
 1. Create a Device in NETPIE, configure its credentials, and connect both boards. Verify that `amp`, `mode` and `noise_events` update in Device Shadow.
 2. In the Dashboard, add the Device as a data source with **Read Shadow**. Add a Gauge for `amp` and Text widgets for `monitor_active` and `noise_events`. A value of zero for `monitor_active` means monitoring is paused or the STM32 is unavailable. During a game, the Shadow retains the last monitoring readings and the Feed receives no new monitoring samples.
 3. For a history chart, create numeric Datatags for `peak` and `noise_events`, and give the Dashboard **Read Feed**. For a threshold slider, enable **Publish Message**, disable the control while `monitor_active` is zero, and send Private Message topic `cmd` with value `"SET_TH," + value`.
-4. Add a Text widget bound to `leaderboard_text` for the ranking. The same Shadow has structured `leaderboard` and `last_match` fields after a result is saved and the ESP32 syncs. On the LAN, `GET /api/leaderboard` returns the ranking and `GET /api/matches` returns the recent match history.
+4. Add a Text widget bound to `leaderboard_text` for cloud Ranked scores. The Python server publishes `leaderboard` and `lastMatch` after a cloud match. LAN matches use the ESP32's flash, where `GET /api/leaderboard` returns the local ranking and `GET /api/matches` returns the local match history.
 
 [NETPIE Device Shadow and Feed](https://docs.netpie.io/device-config.html) · [NETPIE Dashboard widgets](https://docs.netpie.io/dashboard.html)
 
-For a hardware check, open the web app in two tabs. Trigger a monitoring alert, start a match, and confirm that the second tab pauses and the count stays unchanged through a roar. Finish the match, then check that both tabs resume monitoring and the results appear in NETPIE. An ESP32 saved result can sync after NETPIE reconnects.
+For a cloud hardware check, start the Python server and open two tabs at localhost. Apply a monitoring threshold, start a Ranked match, and confirm that the second tab shows monitoring paused and the noise count stays unchanged. Finish the match and check that monitoring resumes with the previous threshold and the verified result appears in NETPIE. Repeat with the ESP32 and computer on different Internet connections.
 
 ## Docs
 
