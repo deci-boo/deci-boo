@@ -228,11 +228,12 @@ bool forwardCmdToStm32(const String &rawCmd, const char *source) {
   if (!isAllowedCmd(c)) return false;
 
   if (c == "GAME,KEEP") {
-    if (inGameMode) lastGameActivityMs = millis();
-    return true;
-  }
-
-  if (c.startsWith("SET_TH,")) {
+    // Ignore stale heartbeats arriving after GAME,0; while in game mode,
+    // refresh ESP32's lease AND forward GAME,KEEP to STM32 so STM32's own
+    // GAME_LEASE_MS timer is refreshed too.
+    if (!inGameMode) return true;
+    lastGameActivityMs = millis();
+  } else if (c.startsWith("SET_TH,")) {
     int th = c.substring(7).toInt();
     if (th < 100) th = 100;
     if (th > 4000) th = 4000;
@@ -248,6 +249,7 @@ bool forwardCmdToStm32(const String &rawCmd, const char *source) {
     cloudPeak = 0;  // start fresh IoT peak after leaving game mode
     forceShadowPublish = true;
   } else if (c.startsWith("ROAR,") || c.startsWith("LED,")) {
+    if (c == "LED,OFF" && !inGameMode) return true;
     inGameMode = true;
     lastGameActivityMs = millis();
   }

@@ -19,6 +19,7 @@ Credential loading order:
 
 import argparse
 import json
+import math
 import os
 import re
 import ssl
@@ -46,7 +47,178 @@ ALLOWED_CMD_RE = re.compile(r"^[A-Z0-9,_]{1,32}$")
 ONLINE_STALE_MS = 12000  # ESP32 publishes every 2s (IoT) or 0.35s (Game)
 SHADOW_CACHE_TTL_S = 0.15
 
+# Ranked match constants (must match web/game.html & STM32 GAME_MIN_HOLD_MS)
+RANKED_ROUNDS = 3
+RANKED_ROAR_MS = 3000
+RANKED_TH = 2000
+MIN_HOLD_MS = 200
+
 SSL_CTX = ssl.create_default_context()
+
+
+def js_round(x: float) -> int:
+    """Match JavaScript Math.round() for non-negative numbers."""
+    return int(math.floor(x + 0.5))
+
+
+def compute_roar_score(peak: int, hold: int, th: int = RANKED_TH, win_ms: int = RANKED_ROAR_MS, hw_pass: int = 1) -> int:
+    """Recompute a single roar turn's score server-side from STM32 peak & hold_ms."""
+    hold_i = js_round(max(0, hold))
+    if hw_pass == 0 or peak < th or hold_i < MIN_HOLD_MS:
+        return 0
+    base = js_round(th / 10.0)
+    over = js_round((peak - th) / 20.0)
+    sus = js_round(min(1.0, hold_i / float(win_ms)) * 100.0)
+    return base + over + sus
+
+
+class RoarLedger:
+    """Tracks real board roar results observed from NETPIE Shadow to verify Ranked matches server-side."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.initialized = False
+            self.baseline_seq = 0
+            self.last_seq = 0
+            self.last_uptime = 0
+            self.roars = {}
+            self.consumed_seqs = set()
+            self.pending_cmd_th = None
+            self.pending_cmd_ms = None
+
+    def record_roar_cmd(self, cmd: str):
+        if not cmd.startswith("ROAR,"):
+            return
+        parts = cmd.split(",")
+        if len(parts) < 3:
+            return
+        try:
+            th = int(parts[1])
+            ms = int(parts[2])
+        except ValueError:
+            return
+        with self.lock:
+            self.pending_cmd_th = th
+            self.pending_cmd_ms = ms
+
+    def observe_shadow(self, shadow: dict):
+        data = shadow.get("data") if isinstance(shadow.get("data"), dict) else {}
+        try:
+            seq = int(data.get("roarSeq", 0) or 0)
+            uptime = int(data.get("uptime", 0) or 0)
+        except (TypeError, ValueError):
+            return
+
+        with self.lock:
+            if not self.initialized:
+                self.initialized = True
+                self.baseline_seq = seq
+                self.last_seq = seq
+                self.last_uptime = uptime
+                return
+
+            # Detect ESP32 reboot (uptime wrapped backward or roarSeq reset)
+            if (uptime > 0 and self.last_uptime > 0 and uptime < self.last_uptime) or (seq < self.last_seq):
+                self.roars.clear()
+                self.consumed_seqs.clear()
+                self.baseline_seq = 0
+                self.last_seq = 0
+
+            if uptime > 0:
+                self.last_uptime = uptime
+
+            if seq > self.last_seq:
+                self.last_seq = seq
+                self.roars[seq] = {
+                    "seq": seq,
+                    "peak": int(data.get("roarPeak", 0) or 0),
+                    "hold": int(data.get("roarHold", 0) or 0),
+                    "pass": int(data.get("roarPass", 0) or 0),
+                    "cmdTh": self.pending_cmd_th,
+                    "cmdMs": self.pending_cmd_ms,
+                    "ts": time.time(),
+                }
+                self.pending_cmd_th = None
+                self.pending_cmd_ms = None
+
+    def verify_ranked_match(self, match: dict):
+        """
+        Verify a Ranked match strictly against board-observed roar results in NETPIE Shadow.
+        Never trusts client-submitted scores or hwVerified flags.
+        Returns (ok: bool, reason: str, details: dict | None).
+        """
+        if not bool(match.get("ranked", False)):
+            return False, "not_ranked", None
+
+        try:
+            rounds = int(match.get("rounds", 0) or 0)
+            roar_ms = int(match.get("roarMs", 0) or 0)
+        except (TypeError, ValueError):
+            return False, "invalid_ranked_settings", None
+
+        if rounds != RANKED_ROUNDS or roar_ms != RANKED_ROAR_MS:
+            return False, "invalid_ranked_settings", None
+
+        turns = match.get("turns")
+        expected_turns = RANKED_ROUNDS * 2
+        if not isinstance(turns, list) or len(turns) != expected_turns:
+            return False, "missing_turns", None
+
+        with self.lock:
+            seen_slots = set()
+            seen_seqs = set()
+            totals = [0, 0]
+
+            for t in turns:
+                if not isinstance(t, dict):
+                    return False, "invalid_turn", None
+                try:
+                    player = int(t.get("player"))
+                    rnd = int(t.get("round"))
+                    seq = int(t.get("roarSeq"))
+                except (TypeError, ValueError):
+                    return False, "missing_board_seq", None
+
+                if player not in (0, 1) or not (0 <= rnd < RANKED_ROUNDS):
+                    return False, "invalid_turn_slot", None
+                if (player, rnd) in seen_slots:
+                    return False, "duplicate_turn_slot", None
+                if seq <= 0 or seq in seen_seqs:
+                    return False, "duplicate_seq", None
+                if seq in self.consumed_seqs:
+                    return False, "replayed_seq", None
+                hw = self.roars.get(seq)
+                if hw is None:
+                    return False, "unverified_board_seq", None
+
+                peak = hw["peak"]
+                hold = hw["hold"]
+                if not (0 <= peak <= 4095) or not (0 <= hold <= RANKED_ROAR_MS + 300):
+                    return False, "invalid_board_measurement", None
+                if hw["cmdTh"] is not None and (hw["cmdTh"] != RANKED_TH or hw["cmdMs"] != RANKED_ROAR_MS):
+                    return False, "non_ranked_roar_cmd", None
+
+                totals[player] += compute_roar_score(peak, hold, RANKED_TH, RANKED_ROAR_MS, hw["pass"])
+                seen_slots.add((player, rnd))
+                seen_seqs.add(seq)
+
+            if len(seen_slots) != expected_turns:
+                return False, "incomplete_turns", None
+
+            return True, "verified", {
+                "score1": totals[0],
+                "score2": totals[1],
+                "seqs": sorted(seen_seqs),
+            }
+
+    def mark_consumed(self, seqs):
+        with self.lock:
+            for s in seqs:
+                self.consumed_seqs.add(int(s))
 
 
 class Config:
@@ -106,6 +278,7 @@ def normalize_rest_topic(topic: str) -> str:
 
 
 CONFIG = Config()
+LEDGER = RoarLedger()
 SHADOW_CACHE = {"ts": 0.0, "payload": None, "err": None}
 SHADOW_LOCK = threading.Lock()
 
@@ -220,10 +393,12 @@ def fetch_shadow(force: bool = False):
         SHADOW_CACHE["ts"] = time.time()
         SHADOW_CACHE["payload"] = parsed
         SHADOW_CACHE["err"] = None
+    LEDGER.observe_shadow(parsed)
     return parsed, None
 
 
 def build_status_from_shadow(shadow: dict) -> dict:
+    LEDGER.observe_shadow(shadow)
     data = shadow.get("data") if isinstance(shadow.get("data"), dict) else {}
     now_ms = int(time.time() * 1000)
 
@@ -280,6 +455,8 @@ def publish_cmd_to_netpie(cmd: str):
     url = f"{NETPIE_MSG_URL}?topic={urllib.parse.quote(topic, safe='/')}"
     try:
         status, _ = netpie_request("PUT", url, body=cmd.encode("utf-8"), content_type="text/plain", timeout=4.0)
+        if cmd.startswith("ROAR,"):
+            LEDGER.record_roar_cmd(cmd)
         print(f"[WEB -> NETPIE] {cmd} (topic={topic} -> @msg/{topic}) -> HTTP {status}", flush=True)
         return True, None
     except urllib.error.HTTPError as e:
@@ -301,9 +478,20 @@ def save_match_to_netpie(match: dict):
     if not isinstance(existing, list):
         existing = []
 
-    ranked = bool(match.get("ranked", False))
-    hw_verified = bool(match.get("hwVerified", False))
-    eligible_for_lb = ranked and hw_verified
+    ranked_req = bool(match.get("ranked", False))
+    verified_ok, verify_reason, verified_info = LEDGER.verify_ranked_match(match)
+
+    p1_name = str(match.get("p1", "P1")).strip()[:20] or "P1"
+    p2_name = str(match.get("p2", "P2")).strip()[:20] or "P2"
+
+    if verified_ok:
+        score1 = verified_info["score1"]
+        score2 = verified_info["score2"]
+        winner = "DRAW" if score1 == score2 else (p1_name if score1 > score2 else p2_name)
+    else:
+        score1 = max(0, int(match.get("score1", 0) or 0))
+        score2 = max(0, int(match.get("score2", 0) or 0))
+        winner = "DRAW" if score1 == score2 else (p1_name if score1 > score2 else p2_name)
 
     best_by_name = {}
     for entry in existing:
@@ -313,10 +501,8 @@ def save_match_to_netpie(match: dict):
             if name and (name not in best_by_name or score > best_by_name[name]):
                 best_by_name[name] = score
 
-    if eligible_for_lb:
-        for key_name, key_score in (("p1", "score1"), ("p2", "score2")):
-            name = str(match.get(key_name, "")).strip()[:20]
-            score = int(match.get(key_score, 0) or 0)
+    if verified_ok:
+        for name, score in ((p1_name, score1), (p2_name, score2)):
             if name and score > 0:
                 if name not in best_by_name or score > best_by_name[name]:
                     best_by_name[name] = score
@@ -328,18 +514,19 @@ def save_match_to_netpie(match: dict):
 
     lb_text = "\n".join(f"{i+1}. {r['name']} — {r['score']}" for i, r in enumerate(sorted_lb))
     last_match = {
-        "p1": str(match.get("p1", "P1"))[:20],
-        "p2": str(match.get("p2", "P2"))[:20],
-        "score1": int(match.get("score1", 0) or 0),
-        "score2": int(match.get("score2", 0) or 0),
-        "winner": str(match.get("winner", ""))[:20],
-        "ranked": ranked,
-        "hwVerified": hw_verified,
+        "p1": p1_name,
+        "p2": p2_name,
+        "score1": score1,
+        "score2": score2,
+        "winner": winner,
+        "ranked": ranked_req,
+        "verified": verified_ok,
+        "verifyReason": verify_reason,
         "ts": int(time.time()),
     }
 
     shadow_update = {"lastMatch": last_match}
-    if eligible_for_lb:
+    if verified_ok:
         shadow_update["leaderboard"] = sorted_lb
         shadow_update["leaderboard_text"] = lb_text
 
@@ -349,17 +536,21 @@ def save_match_to_netpie(match: dict):
         status, _ = netpie_request(
             "PUT", NETPIE_SHADOW_URL, body=payload, content_type="application/json", timeout=5.0
         )
-        tag = "RANKED" if eligible_for_lb else "CASUAL"
+        if verified_ok:
+            LEDGER.mark_consumed(verified_info["seqs"])
+        tag = "RANKED-VERIFIED" if verified_ok else f"UNRANKED({verify_reason})"
         print(
             f"[MATCH -> NETPIE] Saved {tag} match "
-            f"({last_match['p1']} {last_match['score1']} vs {last_match['p2']} {last_match['score2']}) -> HTTP {status}",
+            f"({p1_name} {score1} vs {p2_name} {score2}) -> HTTP {status}",
             flush=True,
         )
         with SHADOW_LOCK:
             SHADOW_CACHE["ts"] = 0.0
         return {
             "ok": True,
-            "rankedApplied": eligible_for_lb,
+            "rankedApplied": verified_ok,
+            "verifyReason": verify_reason,
+            "verifiedScores": [score1, score2] if verified_ok else None,
             "leaderboard": sorted_lb,
             "lastMatch": last_match,
         }, None

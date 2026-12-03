@@ -389,11 +389,14 @@ int main(void)
 	            }
 	            else if (strncmp(u1_rx_buf, "GAME,", 5) == 0)
 	            {
-	              /* GAME,1 = เข้าโหมดเกม, GAME,0 = กลับโหมด Focus */
-	              game_mode = (atoi(&u1_rx_buf[5]) != 0);
-	              game_led = GLED_OFF;
-	              game_led_t0 = now;
-	              roar_active = 0;
+	              /* GAME,1 = เข้าโหมดเกม, GAME,KEEP = ต่อเวลาโหมดเกม, GAME,0 = กลับโหมด Focus */
+	              if (strcmp(&u1_rx_buf[5], "KEEP") != 0)
+	              {
+	                game_mode = (atoi(&u1_rx_buf[5]) != 0);
+	                game_led = GLED_OFF;
+	                game_led_t0 = now;
+	                roar_active = 0;
+	              }
 	              char ack[24];
 	              int alen = snprintf(ack, sizeof(ack), "ACK,GAME,%u\n", game_mode);
 	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);

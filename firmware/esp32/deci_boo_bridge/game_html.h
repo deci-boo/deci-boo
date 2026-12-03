@@ -586,12 +586,13 @@ async function poll() {
         if (S.phase === 'ready' && !S.ranked && Date.now() > S.thHoldUntil && d.alert !== S.th) setTh(d.alert, false);
         if (S.btnSeq !== null && d.btnSeq !== S.btnSeq) onHwButton();
         S.btnSeq = d.btnSeq;
-        if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, src: S.cloud ? 'STM32 (NETPIE)' : 'STM32' });
+        if (S.roarSeq !== null && d.roarSeq !== S.roarSeq) finishRoar({ peak: d.roarPeak, hold: d.roarHold, seq: d.roarSeq, src: S.cloud ? 'STM32 (NETPIE)' : 'STM32' });
         S.roarSeq = d.roarSeq;
       }
     } catch (e) { S.esp = false; setOnline(false); }
   }
-  const delay = S.forceSim ? 2500 : S.cloud ? (S.phase === 'select' ? 800 : 350) : (S.esp ? 110 : 2500);
+  const activeGame = S.phase !== 'select' && S.phase !== 'over';
+  const delay = S.forceSim ? 2500 : S.cloud ? (activeGame ? 350 : 800) : (S.esp ? 110 : 2500);
   setTimeout(poll, delay);
 }
 function setOnline(v) {
@@ -624,7 +625,7 @@ function setOnline(v) {
     : sim ? 'Enter = ปุ่ม KY-040 · SPACE ค้าง = ค่าสุ่มแทนเสียง' : 'บอร์ดหลุด — รอ STM32 กลับมา';
   if (S.phase === 'ready') $('#go').disabled = !(S.online || sim);
   if (S.phase === 'select') refreshSelect();
-  if (S.online && !was && S.phase !== 'select') { sendCmd('GAME,1'); pushTh(); syncLed(); }
+  if (S.online && !was && S.phase !== 'select' && S.phase !== 'over') { sendCmd('GAME,1'); pushTh(); syncLed(); }
 }
 
 function renderIot(d) {
@@ -814,6 +815,7 @@ function finishRoar(res) {
   if (!String(res.src || '').startsWith('STM32')) S.allHwRounds = false;
   const { player: p, round: r, th } = S.roar;
   const sc = score(res.peak, res.hold, th, S.roarMs);
+  sc.roarSeq = (typeof res.seq === 'number' && res.seq > 0) ? res.seq : null;
   S.scores[p][r] = sc; S.phase = 'result';
   lamps(sc.pass ? 'G' : 'R');            // STM32 sets its own KY-009 G/R at the end of ROAR
   const el = $('#spr' + p);
@@ -830,7 +832,9 @@ function nextTurn() {
   enterReady();
 }
 function endGame() {
-  S.phase = 'over'; hideBig(); lamps('OFF'); sendCmd('LED,OFF'); render();
+  // Match finished: release STM32/ESP32 back to IoT monitoring mode immediately
+  // (do not send LED,* after GAME,0, and heartbeat stops while phase === 'over').
+  S.phase = 'over'; hideBig(); lamps('OFF'); sendCmd('GAME,0'); render();
   const t = [total(0), total(1)];
   const w = t[0] === t[1] ? -1 : (t[0] > t[1] ? 0 : 1);
   if (w >= 0) {
@@ -838,26 +842,32 @@ function endGame() {
     pose($('#spr' + w), 'roar'); pose($('#spr' + (1 - w)), 'sad');
     $('#winTitle').textContent = `${pname(w)} ชนะ!`;
     $('#winSub').textContent = `${mon(S.players[w].m).name} ${t[w]} : ${t[1 - w]} ${mon(S.players[1 - w].m).name}`;
-    if (S.online) sendCmd('LED,G');
   } else {
     $('#sprWin').innerHTML = ''; $('#winTitle').textContent = 'เสมอ!'; $('#winSub').textContent = `${t[0]} : ${t[1]}`;
   }
+  const turns = [];
+  for (let r = 0; r < S.rounds; r++) {
+    for (let p = 0; p < 2; p++) {
+      const sc = S.scores[p][r];
+      turns.push({ player: p, round: r, roarSeq: sc ? sc.roarSeq : null });
+    }
+  }
   $('#saveNote').textContent = '';
   if (S.cloud && !S.forceSim) {
-    $('#saveNote').textContent = 'กำลังบันทึกผลขึ้น NETPIE Cloud…';
+    $('#saveNote').textContent = 'กำลังตรวจสอบและบันทึกผลขึ้น NETPIE Cloud…';
     fetch('/api/matches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         p1: pname(0), p2: pname(1), score1: t[0], score2: t[1],
         winner: w >= 0 ? pname(w) : 'DRAW', rounds: S.rounds, roarMs: S.roarMs,
-        ranked: S.ranked, hwVerified: S.allHwRounds,
+        ranked: S.ranked, turns,
       }),
     }).then(r => r.json()).then(res => {
       if (res.ok) {
         $('#saveNote').textContent = res.rankedApplied
-          ? 'บันทึกผลแล้ว · คะแนนเข้าอันดับ NETPIE ✓'
-          : (S.ranked ? 'บันทึกผลแล้ว (ไม่เข้าอันดับเพราะมีรอบที่ไม่ได้ผลจากบอร์ด)' : 'บันทึกผลแล้ว (โหมดปกติ · ไม่เข้าอันดับ Ranked)');
+          ? 'บันทึกผลแล้ว · ยืนยันจากบอร์ดครบทุกตา เข้าอันดับ NETPIE ✓'
+          : (S.ranked ? `บันทึกผลแล้ว (ไม่เข้าอันดับ: ${res.verifyReason || 'ผลจากบอร์ดไม่ครบ'})` : 'บันทึกผลแล้ว (โหมดปกติ · ไม่เข้าอันดับ Ranked)');
         if (res.leaderboard) renderLeaderboard(res.leaderboard);
       } else {
         $('#saveNote').textContent = 'บันทึกขึ้น NETPIE ไม่สำเร็จ: ' + (res.error || '');
@@ -868,7 +878,6 @@ function endGame() {
 }
 function onHwButton() {
   if (S.phase === 'ready') startTurn();
-  else if (S.phase === 'over') newGame();
 }
 function newGame() {
   clearTimers(); $('#end').classList.add('hidden');
@@ -942,17 +951,21 @@ $('#startGame').addEventListener('click', () => {
   $('#select').classList.add('hidden'); $('#game').classList.remove('hidden');
   buildRows(); newGame();
 });
-// Keep ESP32 game lease alive while playing; release back to IoT mode if tab closes.
+// Keep ESP32 & STM32 game lease alive ONLY while actively playing (NOT on select or match-over screen).
 setInterval(() => {
-  if (S.phase !== 'select' && (S.online || S.cloud) && !S.forceSim) sendCmd('GAME,KEEP');
+  if (S.phase !== 'select' && S.phase !== 'over' && (S.online || S.cloud) && !S.forceSim) {
+    sendCmd('GAME,KEEP');
+  }
 }, 15000);
 addEventListener('beforeunload', () => {
-  if (S.phase !== 'select' && !S.forceSim && navigator.sendBeacon) {
+  if (S.phase !== 'select' && S.phase !== 'over' && !S.forceSim && navigator.sendBeacon) {
     navigator.sendBeacon('/api/cmd?c=GAME,0');
   }
 });
 function toSelect() {
-  clearTimers(); S.phase = 'select'; lamps('OFF'); sendCmd('LED,OFF'); sendCmd('GAME,0');
+  const wasPlaying = S.phase !== 'select' && S.phase !== 'over';
+  clearTimers(); S.phase = 'select'; lamps('OFF');
+  if (wasPlaying) sendCmd('GAME,0');
   $('#end').classList.add('hidden'); $('#game').classList.add('hidden');
   $('#topbar').classList.remove('hidden');
   showView(S.view);
