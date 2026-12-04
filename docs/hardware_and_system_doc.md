@@ -1,7 +1,6 @@
 # Deci-Boo! — Hardware Wiring & System Documentation (Draft)
 
-> เอกสารฉบับร่างสำหรับใช้จัดทำ Final Project Report (Word / Google Docs) แยกจากบันทึกความคืบหน้ารายสัปดาห์  
-> *(หมายเหตุ: ส่วน Cloud / Internet Integration เว้นเป็น Placeholder ไว้สำหรับอัปเดตในขั้นตอนถัดไป)*
+> เอกสารฉบับร่างสำหรับใช้จัดทำ Final Project Report (Word / Google Docs) แยกจากบันทึกความคืบหน้ารายสัปดาห์
 
 ---
 
@@ -10,7 +9,7 @@
 | ลำดับ | อุปกรณ์ | รุ่น / โมดูล | หน้าที่ในระบบ |
 |---|---|---|---|
 | 1 | **Main MCU** | `STM32 NUCLEO-F411RE` (`STM32F411RET6`) | อ่านค่าเซนเซอร์ ประมวลผลเสียง/โหมดเกม และขับสี RGB LED |
-| 2 | **Wi-Fi Bridge MCU** | `ESP32-S3-N16R8` (`DevKitC-1`) | รับ–ส่งข้อมูลกับ STM32 ผ่าน UART และให้บริการ Web Dashboard / Game UI ผ่าน Wi-Fi 2.4 GHz |
+| 2 | **Wi-Fi Bridge MCU** | `ESP32-S3-N16R8` (`DevKitC-1`) | รับ–ส่งข้อมูลกับ STM32 ผ่าน UART และติดต่อ NETPIE ผ่าน MQTT บน Wi-Fi 2.4 GHz |
 | 3 | **Microphone Sensor** | `KY-037` | ตรวจจับระดับความดังเสียงรอบโต๊ะทำงานและเสียงคำรามในเกม (`A0` Analog + `D0` Digital) |
 | 4 | **RGB SMD LED** | `KY-009` | แสดงสถานะสีไฟด้วย Hardware PWM (`TIM4`) |
 | 5 | **Rotary Encoder + Switch** | `KY-040` | หมุนปรับค่า Threshold และกดปุ่ม `SW` เพื่อรีเซ็ตเกณฑ์หรือเริ่มตาเกม |
@@ -72,13 +71,44 @@
      - การกดปุ่ม `SW` บน `KY-040` จะส่ง `BTN` ขึ้นไปเริ่มตาถัดไปบนหน้าเว็บ
 
 2. **Firmware ฝั่ง ESP32-S3 ([`firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino`](../firmware/esp32/deci_boo_bridge/deci_boo_bridge.ino)):**
-   - เชื่อมต่อ Wi-Fi 2.4 GHz และทำหน้าที่เป็น HTTP Web Server (`/` สำหรับ Roar Games, `/dash` สำหรับ Focus Dashboard)
-   - แปลงข้อความจาก `Serial1` เป็น JSON API (`/api/status`) และส่งต่อคำสั่งจากเว็บ (`/api/set`, `/api/cmd`) กลับลง UART ไปยัง STM32
+   - รับสถานะและผลเกมจาก `Serial1` แล้วส่งเป็น JSON ไปยัง NETPIE Device Shadow ผ่าน MQTT
+   - รับคำสั่งจาก NETPIE ผ่าน MQTT แล้วส่งลง UART ไปยัง STM32
+
+3. **เว็บ Deci-Boo! ([`web/server.py`](../web/server.py)):**
+   - Python ให้บริการทั้งแท็บ IoT และ Game และอ่านข้อมูลฮาร์ดแวร์จาก NETPIE ผ่าน HTTPS REST API
+   - หน้าเว็บอ่านสถานะจาก `/api/status` และส่งคำสั่งผ่าน `/api/set` หรือ `/api/cmd` ให้ Python ส่งต่อผ่าน NETPIE
 
 ---
 
-## 4. การเชื่อมต่อ Cloud & Internet (`[TODO — ส่วนถัดไป]`)
+## 4. การเชื่อมต่อ Cloud & Internet
 
-- `[TODO]` ระบุแพลตฟอร์ม Cloud ที่เลือกใช้ (เช่น **NETPIE 2020 (MQTT)** หรือ **Firebase Realtime Database**)
-- `[TODO]` อธิบายโครงสร้างข้อมูลที่ส่งจาก `ESP32-S3` ขึ้น Cloud (เช่น ค่าความดัง Real-time, ผลการเล่น / Global Leaderboard, และการสั่งควบคุมระยะไกลผ่านอินเทอร์เน็ต)
-- `[TODO]` แนบภาพหน้าจอ Cloud Dashboard และผลการทดสอบการเชื่อมต่อผ่านอินเทอร์เน็ต
+### 4.1 แพลตฟอร์มและเส้นทางข้อมูล
+
+Deci-Boo! ใช้ **NETPIE 2020** ให้ผู้ใช้ดูข้อมูลและควบคุมบอร์ดผ่านอินเทอร์เน็ต STM32 อ่านเซนเซอร์และส่งค่าผ่าน UART ให้ ESP32-S3 จากนั้น ESP32-S3 ส่งข้อมูล JSON ไปยัง `mqtt.netpie.io:1883` ที่หัวข้อ `@shadow/data/update` ส่วน `web/server.py` อ่านและเขียน Device Shadow ผ่าน HTTPS REST API ให้หน้าเว็บ Deci-Boo! ใช้ข้อมูลชุดเดียวกันในแท็บ IoT และ Game ผู้ใช้เปิดหน้าเว็บที่ `http://localhost:8000/` บนเครื่องที่รัน Python ได้ แม้เครื่องนั้นกับ ESP32 จะใช้อินเทอร์เน็ตคนละเครือข่าย [คู่มือ MQTT](https://docs.netpie.io/mqtt-api.html) · [คู่มือ REST API](https://docs.netpie.io/device-api.html)
+
+คำสั่งจากหน้าเว็บส่งย้อนผ่าน Python → NETPIE → ESP32-S3 → STM32 โดย Python ส่งไปยัง REST topic `deciboo/cmd` และ ESP32 รับจาก MQTT topic `@msg/deciboo/cmd` ตัวอย่างคำสั่งที่ระบบใช้คือ `SET_TH,800` สำหรับปรับเกณฑ์เสียง และ `ROAR,2000,3000` สำหรับเริ่มวัดเสียงในตาจัดอันดับ คำสั่งเกมมีรหัสแมตช์กำกับ ส่วน NETPIE Dashboard ส่งคำสั่งปรับเกณฑ์ผ่าน Private Message `cmd` ได้เมื่อเปิดสิทธิ์ Publish Message [คู่มือ Dashboard](https://docs.netpie.io/dashboard.html)
+
+ESP32-S3 แยกการเชื่อมต่อและรับส่ง MQTT ออกจากลูปหลักที่อ่าน UART หาก NETPIE ติดต่อไม่ได้ งาน MQTT จะลองเชื่อมต่อใหม่หลังเว้น 5 วินาที STM32 ยังวัดเสียงและควบคุมไฟได้ที่บอร์ด ส่วนหน้าเว็บรอข้อมูลและการรับส่งคำสั่งผ่าน NETPIE กลับมา
+
+### 4.2 ข้อมูลใน Device Shadow และ Feed
+
+| โหมดหรือข้อมูล | ฟิลด์ใน Device Shadow | การใช้งาน |
+|---|---|---|
+| เฝ้าระวังเสียง | `amp`, `peak`, `warn`, `alert`, `state`, `noise_events` | แสดงความดังปัจจุบัน ค่าสูงสุดระหว่างการส่ง เกณฑ์ สีไฟ และจำนวนเหตุเสียงสะสม ค่าความดังเป็นหน่วย ADC |
+| สถานะบอร์ด | `stm`, `mode`, `monitor_active` | แสดงสถานะ STM32 และโหมดเฝ้าระวังหรือเล่นเกม ค่า `monitor_active=0` หมายถึงระบบพักเฝ้าระวังหรือ STM32 ไม่พร้อม |
+| ผลแต่ละตา | `gameAmp`, `roarSeq`, `roarPeak`, `roarHold`, `roarPass`, `roar_match`, `roar_threshold`, `roar_duration` | แสดงเสียงขณะเล่นเกมและผลจาก STM32 พร้อมเลขลำดับ รหัสแมตช์ เกณฑ์ และระยะเวลาที่ใช้ตรวจผล |
+| ผลแมตช์บน Cloud | `lastMatch`, `leaderboard`, `leaderboard_text` | Python บันทึกผลล่าสุดและปรับอันดับสูงสุด 10 ชื่อเมื่อยืนยันผล STM32 ครบ 6 ตาในแมตช์เดียวกัน คนละ 3 ตา ตาละ 3 วินาที ที่เกณฑ์ 2000 |
+
+ในโหมดเฝ้าระวัง ESP32 ส่งข้อมูลประมาณทุก 2 วินาที และส่งเร็วขึ้นได้เมื่อสถานะหรือเกณฑ์เปลี่ยน ในโหมดเกม ESP32 ส่งสถานะเกมประมาณทุก 350 มิลลิวินาที และส่งเมื่อมีผลตาใหม่ โดยกำหนด `store: false` และ `trigger: false` ให้ข้อมูลเกม ค่าความดังล่าสุดของโหมดเฝ้าระวังจึงยังปรากฏบน Shadow และกราฟ Peak History ใน Feed ไม่มีจุดเฝ้าระวังเพิ่มระหว่างเกม กราฟของทีมใช้ Datatag `peak` เก็บย้อนหลัง 7 วัน [คู่มือ Device Shadow และ Feed](https://docs.netpie.io/device-config.html)
+
+หน้าเว็บ Deci-Boo! และ NETPIE Dashboard ใช้ตารางอันดับชุดเดียวกันใน Device Shadow
+
+### 4.3 Cloud Dashboard และหลักฐานการทดสอบ
+
+![NETPIE Dashboard ของ Deci-Boo! แสดงเสียง 22 ADC เหตุเสียง 7 ครั้ง กราฟ Peak History และอันดับ A 1,073 คะแนน กับ B 944 คะแนน](images/netpie_dashboard_2026-12-02.jpg)
+
+*รูปที่ 4.1 ภาพ NETPIE Dashboard ของทีม วันที่ 2 ธันวาคม 2569 จากเอกสาร Deci-Boo! Team Update and Final Report Plan หน้า 6*
+
+ผลทดสอบวันที่ 2 ธันวาคม 2569 แสดงว่าข้อมูลจากชุดอุปกรณ์จริงมาถึง NETPIE Dashboard เกจ Live Sound แสดง 22 ADC ตัวนับแสดง 7 เหตุการณ์ และกราฟ Peak History แสดงข้อมูลย้อนหลัง ตารางบน Cloud แสดง A 1,073 คะแนน และ B 944 คะแนน ตรงกับผลเกมที่บันทึกไว้ในเอกสารทีมหน้า 5
+
+การทดสอบคำสั่งและผลเกมแบบข้ามเครือข่ายของเฟิร์มแวร์รุ่นปัจจุบันยังไม่มีผลยืนยัน ขั้นตอนคือให้ ESP32 ใช้ Wi-Fi 2.4 GHz ของแล็บ ส่วนเครื่องที่รัน `web/server.py` ใช้ฮอตสปอตมือถือ แล้วปรับเกณฑ์จากหน้าเว็บ ดูค่าที่ STM32 รายงานกลับมา เล่น Ranked จนครบ 6 ตา และเทียบผลกับอันดับบน Dashboard ระหว่างเกมให้ตรวจว่า Feed ไม่มีจุดเฝ้าระวังเพิ่มและหลังจบเกมระบบกลับมาใช้เกณฑ์เดิม

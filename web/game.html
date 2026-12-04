@@ -603,7 +603,7 @@ const MIN_HOLD = 200, ROW_MAX = 500, TH_MIN = 100, TH_MAX = 4000;
 const KEEP_GAME_MS = 5000;
 const RANKED_THRESHOLD = 2000, RANKED_ROUNDS = 3, RANKED_DURATION = 3000;
 const S = {
-  esp: false, online: false, cloud: false, configured: true,
+  online: false, configured: true,
   forceSim: /[?&]sim=1/.test(location.search),
   amp: 0, players: [{ m: null, name: '' }, { m: null, name: '' }],
   rounds: 3, roarMs: 3000, ranked: false, turn: 0, scores: [[], []], phase: 'select',
@@ -618,7 +618,7 @@ const later = (fn, ms) => S.timers.push(setTimeout(fn, ms));
 const clearTimers = () => { S.timers.forEach(clearTimeout); S.timers = []; };
 
 /* =========================================================
-   Hardware link (ESP32 or the NETPIE server)
+   Hardware link through the NETPIE server
    ========================================================= */
 async function sendCmd(command, match = S.matchId) {
   if (!match || S.forceSim) return false;
@@ -739,10 +739,9 @@ async function poll() {
       const r = await fetch('/api/status' + query, { cache: 'no-store' });
       if (!r.ok) throw new Error('Status unavailable');
       const d = await r.json();
-      S.cloud = d.cloud === true;
       S.configured = d.configured !== false;
       S.mode = d.mode ?? null;
-      S.esp = true; setOnline(!!d.online);
+      setOnline(!!d.online);
       const steps = d.online ? d.game_encoder_steps ?? null : null;
       // The STM32 reports a wrapping 32-bit counter, with two's-complement deltas.
       const dialDelta = steps !== null && S.encoderSteps !== null ? (steps - S.encoderSteps) | 0 : 0;
@@ -763,7 +762,7 @@ async function poll() {
                 setTh(S.th + dialDelta * 25);
               }
               if (buttonPressed) onHwButton();
-              if (roarFinished && (!S.cloud || d.roarForMatch)) {
+              if (roarFinished && d.roarForMatch) {
                 finishRoar({ peak: d.roarPeak, hold: d.roarHold, seq: d.roarSeq, src: 'STM32' });
               }
             }
@@ -779,11 +778,10 @@ async function poll() {
         }
       }
       renderMonitor(d);
-    } catch (e) {
-      S.esp = false;
+    } catch {
       S.mode = null;
       S.encoderSteps = null;
-      setOnline(false);
+      setOnline(false, false);
       renderMonitor(null);
     }
     if (S.phase === 'starting' && Date.now() >= S.startDeadline) {
@@ -791,16 +789,15 @@ async function poll() {
       $('#gameFeedback').textContent = 'หมดเวลารอ STM32 เข้าโหมดเกม';
     }
   }
-  const delay = S.cloud ? (S.matchId ? 350 : 800) : (S.esp ? 110 : 2500);
-  setTimeout(poll, delay);
+  setTimeout(poll, S.matchId ? 350 : 800);
 }
-function setOnline(v) {
+function setOnline(v, apiOnline = true) {
   S.online = v && !S.forceSim;
   const c = $('#conn'), sim = S.forceSim;
-  c.textContent = S.online ? (S.cloud ? 'NETPIE Cloud · STM32 Online' : 'STM32 Online')
+  c.textContent = S.online ? 'NETPIE Cloud · STM32 Online'
     : sim ? 'โหมดจำลอง (?sim=1)'
-    : S.cloud ? (S.configured ? 'รอ STM32 ผ่าน NETPIE…' : 'ตั้งค่า NETPIE ใน secrets.h หรือ web/.env')
-    : S.esp ? 'รอ STM32… (เช็คสาย UART/GND)' : 'ไม่เจอ ESP32';
+    : !apiOnline ? 'ติดต่อเซิร์ฟเวอร์หน้าเว็บไม่ได้'
+    : S.configured ? 'รอ STM32 ผ่าน NETPIE…' : 'ตั้งค่า NETPIE ใน secrets.h หรือ web/.env';
   c.className = 'pill ' + (S.online ? 'ok' : 'sim');
   $('#selConn').textContent = sim ? 'โหมดจำลองสำหรับนักพัฒนา: SPACE ค้าง = ค่าสุ่มแทนเสียง, Enter = ปุ่ม KY-040'
     : !S.online ? 'รอเชื่อมต่อ STM32…'
@@ -965,7 +962,7 @@ function beginRoar() {
     sendCmd(`ROAR,${S.th},${S.roarMs}`);
     // STM32 replies with RES,<peak>,<hold>,<pass>; fall back to web-side samples if it never arrives
     later(() => { if (S.phase === 'roar') { S.phase = 'wait'; big('…', 'รอผลจาก STM32'); } }, S.roarMs);
-    later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'เว็บ (STM32 ไม่ตอบ)' }), S.roarMs + (S.cloud ? 3000 : 1500));
+    later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'เว็บ (STM32 ไม่ตอบ)' }), S.roarMs + 3000);
   } else {
     later(() => finishRoar({ peak: S.roar.peak, hold: S.roar.hold, src: 'จำลอง' }), S.roarMs);
   }
@@ -1006,7 +1003,7 @@ async function saveMatch() {
     const result = await response.json();
     if (pendingMatch === match) {
       pendingMatch = null;
-      $('#matchFeedback').textContent = (result.rankedApplied ?? match.ranked)
+      $('#matchFeedback').textContent = result.rankedApplied
         ? 'บันทึกผลแล้ว · คะแนนเข้าอันดับ'
         : 'บันทึกผลแล้ว · รอบนี้ไม่ลงอันดับ';
     }
@@ -1038,11 +1035,11 @@ function endGame() {
     const ranked = S.ranked && S.scores.every(rounds =>
       rounds.length === RANKED_ROUNDS && rounds.every(round => round.fromBoard)
     );
-    pendingMatch = { ranked, saving: false, body: new URLSearchParams({
+    pendingMatch = { saving: false, body: new URLSearchParams({
       id: match, p1: pname(0), p2: pname(1), score1: t[0], score2: t[1],
       rounds: S.rounds, duration: S.roarMs, ranked: ranked ? 1 : 0
     }) };
-    if (S.cloud && ranked) {
+    if (ranked) {
       const turns = [];
       for (let round = 0; round < S.rounds; round++) {
         for (let player = 0; player < 2; player++) {

@@ -14,10 +14,12 @@ Credential loading order:
   2. Environment variables (NETPIE_CLIENT_ID / NETPIE_TOKEN)
   3. web/.env
   4. firmware/esp32/deci_boo_bridge/secrets.h (auto-detected if present)
-  5. Web UI Settings modal (saved to web/.env)
+
+Same-origin POST /api/config can update credentials at runtime and save web/.env.
 """
 
 import argparse
+import ipaddress
 import json
 import math
 import os
@@ -571,6 +573,37 @@ class DeciBooHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def allow_config_request(self, *, write=False):
+        # Use the actual listener address and port to reject unrelated Host names.
+        # Matching Origin to an unchecked Host would allow DNS rebinding.
+        address, port = self.connection.getsockname()[:2]
+        ip = ipaddress.ip_address(address)
+        hosts = [f"[{ip}]" if ip.version == 6 else str(ip)]
+        if ip.is_loopback:
+            hosts.append("localhost")
+        bind_host = getattr(self.server, "configured_host", "").lower()
+        if bind_host and bind_host not in ("0.0.0.0", "::"):
+            hosts.append(bind_host)
+        origins = {f"http://{host}" + (f":{port}" if port != 80 else "") for host in hosts}
+        host_headers = self.headers.get_all("Host", [])
+        origin_headers = self.headers.get_all("Origin", [])
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        origin = f"http://{host_headers[0].lower()}" if len(host_headers) == 1 else ""
+        if port == 80:
+            origin = origin.removesuffix(":80")
+        if (
+            origin not in origins
+            or (origin_headers and origin_headers != [origin])
+            or (write and not origin_headers)
+            or fetch_site not in (None, "same-origin", "none")
+        ):
+            self.send_json({"ok": False, "error": "Config requires a same-origin request"}, code=403)
+            return False
+        if write and self.headers.get_content_type() != "application/json":
+            self.send_json({"ok": False, "error": "Config requires application/json"}, code=415)
+            return False
+        return True
+
     def send_command(self, cmd: str, match: str):
         game_command = cmd != "PING" and not cmd.startswith("SET_TH,")
         if not is_allowed_cmd(cmd) or (game_command and not MATCH_ID_RE.fullmatch(match)):
@@ -601,7 +634,8 @@ class DeciBooHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/config":
-            self.send_json(CONFIG.preview())
+            if self.allow_config_request():
+                self.send_json(CONFIG.preview())
             return
 
         if path == "/api/status":
@@ -666,6 +700,8 @@ class DeciBooHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/config":
+            if not self.allow_config_request(write=True):
+                return
             body = self.read_body()
             cid = str(body.get("clientId", "")).strip()
             tok = str(body.get("token", "")).strip()
@@ -751,6 +787,7 @@ def main():
     print("=" * 60, flush=True)
 
     srv = ThreadingHTTPServer((args.host, args.port), DeciBooHandler)
+    srv.configured_host = args.host
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
