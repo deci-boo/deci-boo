@@ -1,0 +1,3 @@
+<div style="padding:7px 10px;display:flex;flex-wrap:wrap;align-items:baseline;column-gap:10px;row-gap:2px;font-size:13px;line-height:18px">
+  <strong>เกณฑ์เสียง</strong><span>${((connected,stm,warn,alert)=>Number(connected)===1&&Number(stm)===1&&warn!=null&&alert!=null?"เตือน "+Number(warn)+" · ดัง "+Number(alert)+" ADC":"—")(#["deci-boo-bridge"]["status"],#["deci-boo-bridge"]["shadow"]["stm"],#["deci-boo-bridge"]["shadow"]["warn"],#["deci-boo-bridge"]["shadow"]["alert"])}</span>
+</div>

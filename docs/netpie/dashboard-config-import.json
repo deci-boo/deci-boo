@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "allow_edit": true,
+  "plugins": [],
+  "panes": [
+    {
+      "id": "3r6tsu",
+      "title": "Leaderboard",
+      "width": 1,
+      "row": {
+        "4": 1,
+        "5": 1,
+        "6": 1,
+        "7": 1
+      },
+      "col": {
+        "4": 3,
+        "5": 3,
+        "6": 3,
+        "7": 3
+      },
+      "col_width": 2,
+      "widgets": [
+        {
+          "id": "t0wb2l",
+          "type": "html",
+          "settings": {
+            "html": "<style>#deci-ranking{margin:8px 12px 12px;color:#243247;background:#ffffff;border:1px solid #dfe7f0;border-radius:8px;overflow:hidden;font:14px system-ui,sans-serif}#deci-ranking table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left}#deci-ranking th,#deci-ranking td{padding:8px 12px}#deci-ranking thead{background:#f4f7fb;color:#405570;font-size:12px}#deci-ranking tbody tr+tr{border-top:1px solid #e6ecf3}#deci-ranking tbody tr:first-child{background:#edf5ff}#deci-ranking tbody tr:first-child td:first-child,#deci-ranking tbody tr:first-child td:last-child{color:#245a9d}#deci-ranking th:first-child{width:56px}#deci-ranking th:last-child{width:90px}#deci-ranking th:last-child,#deci-ranking td:last-child{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}#deci-ranking td:nth-child(2){overflow-wrap:anywhere}#deci-ranking .deci-empty{margin:0;padding:12px;color:#51647c}</style><div id=\"deci-ranking\"><table aria-label=\"Ranked scores\"><thead><tr><th scope=\"col\">อันดับ</th><th scope=\"col\">ชื่อผู้เล่น</th><th scope=\"col\">คะแนน</th></tr></thead><tbody>${((tag,escape,items)=>items.length?items.slice(0,10).map((p,i)=>tag(\"tr\",tag(\"td\",i+1)+tag(\"td\",escape(p.name))+tag(\"td\",Number(p.score).toLocaleString(\"en-US\")))).join(\"\"):tag(\"tr\",String.fromCharCode(60)+'td colspan=\"3\">รอผลแมตช์จัดอันดับ'+String.fromCharCode(60)+\"/td>\"))((name,value)=>String.fromCharCode(60)+name+\">\"+value+String.fromCharCode(60)+\"/\"+name+\">\",(v)=>String(v).split(String.fromCharCode(38)).join(\"&amp;\").split(String.fromCharCode(60)).join(\"&lt;\").split(String.fromCharCode(62)).join(\"&gt;\"),((ranked,text)=>Array.isArray(ranked)&&ranked.length?ranked:String(text||\"\").split(/\\s+\\|\\s+(?=\\d+\\. )/).map(part=>part.match(/^\\d+\\. (.*) · (\\d+)$/)).filter(Boolean).map(m=>({name:m[1],score:m[2]})))(#[\"deci-boo-bridge\"][\"shadow\"][\"leaderboard\"],#[\"deci-boo-bridge\"][\"shadow\"][\"leaderboard_text\"]))}</tbody></table></div>",
+            "height": 7,
+            "id": "t0wb2l"
+          }
+        }
+      ]
+    },
+    {
+      "id": "2hovgp",
+      "title": "IoT",
+      "width": 1,
+      "row": {
+        "4": 1,
+        "5": 1,
+        "6": 1,
+        "7": 1
+      },
+      "col": {
+        "4": 1,
+        "5": 1,
+        "6": 1,
+        "7": 1
+      },
+      "col_width": 2,
+      "widgets": [
+        {
+          "id": "diash8",
+          "type": "gauge",
+          "settings": {
+            "title": "ระดับเสียงล่าสุด",
+            "value": "#[\"deci-boo-bridge\"][\"shadow\"][\"amp\"]",
+            "units": "ADC",
+            "min_value": 0,
+            "max_value": 4095,
+            "decimal": 0,
+            "human_friendly": false,
+            "rangeonpercent": false
+          }
+        },
+        {
+          "id": "ejruv1",
+          "type": "Chart",
+          "settings": {
+            "title": "Peak History · 2 ชม.",
+            "datasource": "#[\"deci-boo-bridge\"][\"feed\"]",
+            "filter": "peak",
+            "query_range": "2h",
+            "stricttimerange": true,
+            "mode": "normal",
+            "type": "line",
+            "yaxis": "ADC",
+            "yzero": false,
+            "marker": false,
+            "colors": "",
+            "totalyaxis": 1,
+            "height_block": 4,
+            "id": "ejruv1"
+          }
+        },
+        {
+          "id": "m15x22",
+          "type": "html",
+          "settings": {
+            "html": "<style>\n  #deci-iot-summary { margin: 4px 10px; padding: 6px 10px; border: 1px solid #dce5ef; border-radius: 8px; background: #f7faff; color: #243247; font: 13px/1.22 system-ui, sans-serif; }\n  #deci-iot-summary p { margin: 0 0 5px; font-weight: 600; }\n  #deci-iot-summary dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; }\n  #deci-iot-summary dt { font-size: 12px; color: #405570; overflow-wrap: anywhere; }\n  #deci-iot-summary dd { margin: 2px 0 0; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }\n</style>\n<aside id=\"deci-iot-summary\" aria-label=\"สถานะระบบเฝ้าระวัง\">\n  ${((connected,stm,mode,active,state,warn,alert,events,tag,metric)=> ((online,mode,active,state,warn,alert,events,tag,metric)=> tag(\"p\",online?(mode===1?\"พักเฝ้าระวังระหว่างเล่นเกม · เกจแสดงค่าก่อนพัก\": mode===0&&(active==null||Number(active)===1)? ([\"เฝ้าระวัง · เขียว · เงียบ\",\"เฝ้าระวัง · เหลือง · เริ่มเตือน\",\"เฝ้าระวัง · แดงกะพริบ · แจ้งเตือน\"][state]||\"เฝ้าระวัง\"): \"รอข้อมูลจาก STM32\"):\"รอข้อมูลจาก STM32\")+ tag(\"dl\",metric(tag,\"เริ่มเตือน (ADC)\",online?warn:null)+ metric(tag,\"เสียงดัง (ADC)\",online?alert:null)+ metric(tag,\"เหตุเสียงตั้งแต่บูต STM32\",online?events:null)))(Number(connected)===1&&Number(stm)===1,Number(mode),active,state,warn,alert,events,tag,metric)) (#[\"deci-boo-bridge\"][\"status\"],#[\"deci-boo-bridge\"][\"shadow\"][\"stm\"],#[\"deci-boo-bridge\"][\"shadow\"][\"mode\"],#[\"deci-boo-bridge\"][\"shadow\"][\"monitor_active\"],#[\"deci-boo-bridge\"][\"shadow\"][\"state\"],#[\"deci-boo-bridge\"][\"shadow\"][\"warn\"],#[\"deci-boo-bridge\"][\"shadow\"][\"alert\"],#[\"deci-boo-bridge\"][\"shadow\"][\"noise_events\"],(name,value)=>String.fromCharCode(60)+name+\">\"+value+String.fromCharCode(60)+\"/\"+name+\">\",(tag,label,value)=>tag(\"div\",tag(\"dt\",label)+tag(\"dd\", value==null||value===\"\"||!Number.isFinite(Number(value))?\"—\":Number(value))))}\n</aside>",
+            "height": 2
+          }
+        }
+      ]
+    }
+  ],
+  "datasources": [],
+  "columns": 16
+}

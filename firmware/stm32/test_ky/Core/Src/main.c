@@ -45,7 +45,15 @@
 #define WARN_HOLD_MS         600U    /* ค้างสถานะเริ่มดังกันไฟกระพริบถี่ */
 #define DEFAULT_ALERT_TH     400     /* เกณฑ์เสียงดังเกินกำหนดเริ่มต้น (0-4095) */
 #define MIN_ALERT_TH         100
-#define MAX_ALERT_TH         3000
+#define MAX_ALERT_TH         4000
+/* ---- Roar Games (web game mode) ---- */
+#define GAME_MIN_HOLD_MS     200U    /* ต้องดังเกินเกณฑ์รวม >= 0.2 s ถึงผ่าน (กันตบมือ) */
+#define GAME_LEASE_MS        30000U  /* Return to monitoring when the browser disappears. */
+#define GAME_FADE_MS         3000U   /* ไฟเหลืองค่อยๆ ดับก่อนเริ่มคำราม */
+#define GAME_MIN_ROAR_MS     500
+#define GAME_MAX_ROAR_MS     10000
+#define STAT_PERIOD_FOCUS_MS 500U
+#define STAT_PERIOD_GAME_MS  100U    /* ส่ง STAT ถี่ขึ้นตอนเล่นเกม ให้เกจบนเว็บลื่น */
 #define ENC_STEP_TH          25      /* หมุน KY-040 1 กิ๊ก ปรับเกณฑ์ทีละ 25 */
 /* ตั้งเป็น 1 ถ้าปรับ pot สีฟ้าบน KY-037 แล้วและอยากให้ D0=0 ทริกเกอร์แดงด้วย */
 #define USE_MIC_D0_TRIGGER   0
@@ -66,10 +74,12 @@ UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-static uint8_t  u1_rx_byte = 0;
-static char     u1_rx_buf[64];
-static uint16_t u1_rx_idx = 0;
-static volatile uint8_t u1_cmd_ready = 0;
+#define UART_QUEUE_SIZE 4U
+static uint8_t u1_rx_byte;
+static char u1_commands[UART_QUEUE_SIZE][64];
+static uint8_t u1_rx_idx;
+static uint8_t u1_discard_line;
+static volatile uint8_t u1_head, u1_tail;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -91,6 +101,14 @@ typedef enum {
   FOCUS_WARN,
   FOCUS_ALERT
 } FocusState_t;
+typedef enum {
+  GLED_OFF = 0,
+  GLED_YELLOW,       /* LED,Y   : พร้อมเล่น / เปลี่ยนตา */
+  GLED_YELLOW_FADE,  /* LED,F   : เหลืองค่อยๆ ดับใน 3 s (นับถอยหลัง) */
+  GLED_GREEN,        /* LED,G   : ผ่านเกณฑ์ */
+  GLED_RED,          /* LED,R   : ไม่ผ่าน (กระพริบ) */
+  GLED_LISTEN        /* ระหว่าง ROAR: น้ำเงินหรี่ / เขียวเมื่อดังเกินเกณฑ์ */
+} GameLed_t;
 static void RGB_Set(uint16_t r, uint16_t g, uint16_t b)
 {
   if (r > PWM_MAX) r = PWM_MAX;
@@ -173,24 +191,63 @@ int main(void)
     uint32_t last_log_ms = 0;
     FocusState_t state = FOCUS_QUIET;
     FocusState_t prev_state = FOCUS_QUIET;
+    uint32_t noise_events = 0;
     HAL_UART_Receive_IT(&huart1, &u1_rx_byte, 1);
       uint32_t last_esp_tx_ms = 0;
+    /* Roar Games */
+    uint8_t   game_mode = 0;          /* 0 = Focus monitor, 1 = Web game */
+    uint8_t sample_game_mode = 0;
+    uint32_t last_game_contact_ms = 0;
+    uint32_t game_encoder_steps = 0;
+    GameLed_t game_led = GLED_OFF;
+    uint32_t  game_led_t0 = 0;
+    uint8_t   roar_active = 0;
+    uint32_t  roar_end_ms = 0;
+    int32_t   roar_th = 0;
+    uint16_t  roar_peak = 0;
+    uint32_t  roar_hold_ms = 0;
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+	      uint32_t now = HAL_GetTick();
+	      if (game_mode && (now - last_game_contact_ms) >= GAME_LEASE_MS)
+	      {
+	        game_mode = 0;
+	        roar_active = 0;
+	        game_led = GLED_OFF;
+	      }
+	      if (sample_game_mode && !game_mode)
+	      {
+	        enc_accum = 0;
+	        alert_until_ms = now;
+	        warn_until_ms = now;
+	        state = FOCUS_QUIET;
+	        prev_state = FOCUS_QUIET;
+	      }
+	      sample_game_mode = game_mode;
+
 	  /* 1. อ่าน KY-040 หมุนปรับเกณฑ์เสียง */
 	      uint16_t curr_enc_cnt = (uint16_t)__HAL_TIM_GET_COUNTER(&htim3);
 	      int16_t enc_delta = (int16_t)(uint16_t)(curr_enc_cnt - prev_enc_cnt);
 	      prev_enc_cnt = curr_enc_cnt;
-	      if (enc_delta != 0)
+	      if (game_mode && (game_led != GLED_YELLOW || roar_active))
+	      {
+	        enc_accum = 0;
+	      }
+	      else if (enc_delta != 0)
 	      {
 	        enc_accum += enc_delta;
 	        int32_t detents = enc_accum / 2; /* จาก test_ky_040: 1 กิ๊ก = 2 counts */
 	        enc_accum %= 2;
-	        if (detents != 0)
+	        if (game_mode)
+	        {
+	          /* Keep dial movement separate from the monitoring threshold. */
+	          game_encoder_steps += (uint32_t)detents;
+	        }
+	        else if (detents != 0)
 	        {
 	          alert_threshold += detents * ENC_STEP_TH;
 	          if (alert_threshold < MIN_ALERT_TH) alert_threshold = MIN_ALERT_TH;
@@ -200,10 +257,18 @@ int main(void)
 	      }
 	      /* 2. อ่านปุ่ม SW (PA8, Active-Low) -> กดเพื่อรีเซ็ตเกณฑ์กลับค่าเริ่มต้น */
 	      uint8_t curr_sw = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8);
-	      uint32_t now = HAL_GetTick();
 	      if (prev_sw == GPIO_PIN_SET && curr_sw == GPIO_PIN_RESET && (now - last_sw_ms) > 200U)
 	      {
 	        last_sw_ms = now;
+	        if (game_mode)
+	        {
+	          /* โหมดเกม: ปุ่มใช้ "เริ่มตานี้" -> แจ้งเว็บผ่าน ESP32 */
+	          const char *btn = "BTN\n";
+	          HAL_UART_Transmit(&huart1, (uint8_t *)btn, (uint16_t)strlen(btn), 50);
+	          { const char *bl = "[KY-040 SW] BTN -> web\r\n"; HAL_UART_Transmit(&huart2, (uint8_t *)bl, (uint16_t)strlen(bl), 100); }
+	        }
+	        else
+	        {
 	        alert_threshold = DEFAULT_ALERT_TH;
 	        warn_threshold = alert_threshold / 2;
 	        /* กระพริบสีน้ำเงินสั้นๆ ยืนยันการกดปุ่ม */
@@ -213,6 +278,7 @@ int main(void)
 	        int n = snprintf(reset_msg, sizeof(reset_msg),
 	                         "[KY-040 SW] Reset alert_th -> %ld\r\n", (long)alert_threshold);
 	        HAL_UART_Transmit(&huart2, (uint8_t *)reset_msg, (uint16_t)n, 100);
+	        }
 	      }
 	      prev_sw = curr_sw;
 	      /* 3. อ่าน KY-037: A0 (Peak-to-Peak 50 ms) และ D0 (PA1) */
@@ -220,31 +286,89 @@ int main(void)
 	      uint8_t d0 = (uint8_t)HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1);
 	      now = HAL_GetTick();
 	      /* 4. ตัดสินสถานะ Focus Mode พร้อม Hold Time */
-	      uint8_t is_over_alert = (amp >= (uint16_t)alert_threshold)
-	                              || (USE_MIC_D0_TRIGGER && d0 == GPIO_PIN_RESET);
-	      uint8_t is_warn = (amp >= (uint16_t)warn_threshold);
-	      if (is_over_alert)
+	      if (!game_mode)
 	      {
-	        alert_until_ms = now + ALERT_HOLD_MS;
-	        warn_until_ms = now + WARN_HOLD_MS;
+	        uint8_t is_over_alert = (amp >= (uint16_t)alert_threshold)
+	                                || (USE_MIC_D0_TRIGGER && d0 == GPIO_PIN_RESET);
+	        uint8_t is_warn = (amp >= (uint16_t)warn_threshold);
+	        if (is_over_alert)
+	        {
+	          alert_until_ms = now + ALERT_HOLD_MS;
+	          warn_until_ms = now + WARN_HOLD_MS;
+	        }
+	        else if (is_warn)
+	        {
+	          warn_until_ms = now + WARN_HOLD_MS;
+	        }
+	        if ((int32_t)(alert_until_ms - now) > 0)
+	        {
+	          state = FOCUS_ALERT;
+	        }
+	        else if ((int32_t)(warn_until_ms - now) > 0)
+	        {
+	          state = FOCUS_WARN;
+	        }
+	        else
+	        {
+	          state = FOCUS_QUIET;
+	        }
+	        if (state == FOCUS_ALERT && prev_state != FOCUS_ALERT)
+	        {
+	          noise_events++;
+	        }
 	      }
-	      else if (is_warn)
+	      /* 4b. Roar Games: เก็บ peak / เวลาที่ดังเกินเกณฑ์ ระหว่างช่วงคำราม */
+	      if (roar_active)
 	      {
-	        warn_until_ms = now + WARN_HOLD_MS;
+	        if (amp > roar_peak) roar_peak = amp;
+	        if (amp >= (uint16_t)roar_th) roar_hold_ms += MIC_SAMPLE_WINDOW_MS;
+	        if ((int32_t)(now - roar_end_ms) >= 0)
+	        {
+	          roar_active = 0;
+	          uint8_t pass = (roar_peak >= (uint16_t)roar_th) && (roar_hold_ms >= GAME_MIN_HOLD_MS);
+	          game_led = pass ? GLED_GREEN : GLED_RED;
+	          game_led_t0 = now;
+	          char res[48];
+	          int rlen = snprintf(res, sizeof(res), "RES,%u,%lu,%u\n",
+	                              roar_peak, (unsigned long)roar_hold_ms, pass);
+	          HAL_UART_Transmit(&huart1, (uint8_t *)res, (uint16_t)rlen, 50);
+	          HAL_UART_Transmit(&huart2, (uint8_t *)res, (uint16_t)rlen, 50);
+	        }
 	      }
-	      if ((int32_t)(alert_until_ms - now) > 0)
+	      /* 5. ขับสี KY-009 RGB LED (โหมดเกม: เว็บเป็นคนสั่งสีไฟ) */
+	      if (game_mode)
 	      {
-	        state = FOCUS_ALERT;
-	      }
-	      else if ((int32_t)(warn_until_ms - now) > 0)
-	      {
-	        state = FOCUS_WARN;
+	        uint32_t el = now - game_led_t0;
+	        switch (game_led)
+	        {
+	          case GLED_YELLOW:
+	            RGB_Set(YELLOW_R_DUTY, YELLOW_G_DUTY, 0);
+	            break;
+	          case GLED_YELLOW_FADE:
+	            if (el >= GAME_FADE_MS) RGB_Set(0, 0, 0);
+	            else
+	            {
+	              uint32_t k = GAME_FADE_MS - el;
+	              RGB_Set((uint16_t)(YELLOW_R_DUTY * k / GAME_FADE_MS),
+	                      (uint16_t)(YELLOW_G_DUTY * k / GAME_FADE_MS), 0);
+	            }
+	            break;
+	          case GLED_GREEN:
+	            RGB_Set(0, PWM_MAX, 0);
+	            break;
+	          case GLED_RED:
+	            RGB_Set(((el / ALERT_BLINK_MS) % 2U) == 0U ? PWM_MAX : 0, 0, 0);
+	            break;
+	          case GLED_LISTEN:
+	            if (amp >= (uint16_t)roar_th) RGB_Set(0, PWM_MAX, 0);
+	            else RGB_Set(0, 0, 250);
+	            break;
+	          default:
+	            RGB_Set(0, 0, 0);
+	            break;
+	        }
 	      }
 	      else
-	      {
-	        state = FOCUS_QUIET;
-	      }
-	      /* 5. ขับสี KY-009 RGB LED */
 	      switch (state)
 	      {
 	        case FOCUS_QUIET:
@@ -284,14 +408,16 @@ int main(void)
 	        HAL_UART_Transmit(&huart2, (uint8_t *)log_buf, (uint16_t)len, 100);
 	      }
 	      /* 7. รับคำสั่งจาก ESP32-S3 (USART1) */
-	          if (u1_cmd_ready)
+	          if (u1_tail != u1_head)
 	          {
+	            __DMB();
+	            const char *u1_rx_buf = u1_commands[u1_tail];
 	            if (strcmp(u1_rx_buf, "PING") == 0)
 	            {
 	              const char *pong = "PONG\n";
 	              HAL_UART_Transmit(&huart1, (uint8_t *)pong, (uint16_t)strlen(pong), 50);
 	            }
-	            else if (strncmp(u1_rx_buf, "SET_TH,", 7) == 0)
+	            else if (!game_mode && strncmp(u1_rx_buf, "SET_TH,", 7) == 0)
 	            {
 	              int32_t new_th = atoi(&u1_rx_buf[7]);
 	              if (new_th < MIN_ALERT_TH) new_th = MIN_ALERT_TH;
@@ -302,16 +428,78 @@ int main(void)
 	              int alen = snprintf(ack, sizeof(ack), "ACK,SET_TH,%ld\n", (long)alert_threshold);
 	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
 	            }
-	            u1_cmd_ready = 0;
+	            else if (strcmp(u1_rx_buf, "GAME,0") == 0 ||
+	                     strcmp(u1_rx_buf, "GAME,1") == 0)
+	            {
+	              uint8_t next_mode = (strcmp(u1_rx_buf, "GAME,1") == 0);
+	              if (next_mode != game_mode)
+	              {
+	                game_mode = next_mode;
+	                game_led = game_mode ? GLED_YELLOW : GLED_OFF;
+	                game_led_t0 = now;
+	                roar_active = 0;
+	                enc_accum = 0;
+	              }
+	              last_game_contact_ms = now;
+
+	              char ack[24];
+	              int alen = snprintf(ack, sizeof(ack), "ACK,GAME,%u\n", (unsigned)game_mode);
+	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
+	            }
+	            else if (game_mode && strcmp(u1_rx_buf, "GAME,KEEP") == 0)
+	            {
+	              last_game_contact_ms = now;
+	            }
+	            else if (game_mode && strncmp(u1_rx_buf, "LED,", 4) == 0)
+	            {
+	              const char *m = &u1_rx_buf[4];
+	              game_led = (strcmp(m, "Y") == 0) ? GLED_YELLOW :
+	                         (strcmp(m, "F") == 0) ? GLED_YELLOW_FADE :
+	                         (strcmp(m, "G") == 0) ? GLED_GREEN :
+	                         (strcmp(m, "R") == 0) ? GLED_RED : GLED_OFF;
+	              game_led_t0 = now;
+	            }
+	            else if (game_mode && strncmp(u1_rx_buf, "ROAR,", 5) == 0)
+	            {
+	              char *endp = NULL;
+	              int32_t th = strtol(&u1_rx_buf[5], &endp, 10);
+	              int32_t ms = (endp && *endp == ',') ? strtol(endp + 1, NULL, 10) : 3000;
+	              if (th < MIN_ALERT_TH) th = MIN_ALERT_TH;
+	              if (th > MAX_ALERT_TH) th = MAX_ALERT_TH;
+	              if (ms < GAME_MIN_ROAR_MS) ms = GAME_MIN_ROAR_MS;
+	              if (ms > GAME_MAX_ROAR_MS) ms = GAME_MAX_ROAR_MS;
+
+	              roar_th = th;
+	              roar_peak = 0;
+	              roar_hold_ms = 0;
+	              roar_end_ms = now + (uint32_t)ms;
+	              roar_active = 1;
+	              game_led = GLED_LISTEN;
+	              game_led_t0 = now;
+
+	              char ack[40];
+	              int alen = snprintf(ack, sizeof(ack), "ACK,ROAR,%ld,%ld\n", (long)th, (long)ms);
+	              HAL_UART_Transmit(&huart1, (uint8_t *)ack, (uint16_t)alen, 50);
+	            }
+	            else if (game_mode && strcmp(u1_rx_buf, "ROAR_STOP") == 0)
+	            {
+	              roar_active = 0;
+	              game_led = GLED_OFF;
+	            }
+	            __DMB();
+	            u1_tail = (u1_tail + 1U) % UART_QUEUE_SIZE;
 	          }
-	          /* 8. ส่งสถานะ Focus Mode ไป ESP32-S3 ทุก 500 ms */
-	          if ((now - last_esp_tx_ms) >= 500U)
+	          /* Pair each sample with the mode it was measured in. */
+	          if (game_mode == sample_game_mode &&
+	              (now - last_esp_tx_ms) >= (game_mode ? STAT_PERIOD_GAME_MS : STAT_PERIOD_FOCUS_MS))
 	          {
 	            last_esp_tx_ms = now;
 	            char esp_buf[64];
 	            int elen = snprintf(esp_buf, sizeof(esp_buf),
-	                                "STAT,%u,%ld,%ld,%d\n",
-	                                amp, (long)warn_threshold, (long)alert_threshold, (int)state);
+	                                "STAT,%u,%ld,%ld,%d,%u,%lu,%lu\n",
+	                                (unsigned)amp, (long)warn_threshold, (long)alert_threshold,
+	                                (int)state, (unsigned)game_mode, (unsigned long)noise_events,
+	                                (unsigned long)game_encoder_steps);
 	            HAL_UART_Transmit(&huart1, (uint8_t *)esp_buf, (uint16_t)elen, 50);
 	          }
     /* USER CODE END WHILE */
@@ -489,7 +677,7 @@ static void MX_TIM4_Init(void)
   htim4.Instance = TIM4;
   htim4.Init.Prescaler = 83;
   htim4.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim4.Init.Period = 65535;
+  htim4.Init.Period = 999;
   htim4.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim4.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_PWM_Init(&htim4) != HAL_OK)
@@ -647,24 +835,27 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)
   {
-    if (!u1_cmd_ready)
+    uint8_t next = (u1_head + 1U) % UART_QUEUE_SIZE;
+    if (u1_rx_byte == '\n')
     {
-      if (u1_rx_byte == '\n')
+      if (!u1_discard_line && u1_rx_idx > 0 && next != u1_tail)
       {
-        u1_rx_buf[u1_rx_idx] = '\0';
-        u1_rx_idx = 0;
-        u1_cmd_ready = 1;
+        u1_commands[u1_head][u1_rx_idx] = '\0';
+        __DMB();
+        u1_head = next;
       }
-      else if (u1_rx_byte != '\r')
+      u1_rx_idx = 0;
+      u1_discard_line = 0;
+    }
+    else if (u1_rx_byte != '\r' && !u1_discard_line)
+    {
+      if (next == u1_tail || u1_rx_idx >= sizeof(u1_commands[0]) - 1U)
       {
-        if (u1_rx_idx < (sizeof(u1_rx_buf) - 1U))
-        {
-          u1_rx_buf[u1_rx_idx++] = (char)u1_rx_byte;
-        }
-        else
-        {
-          u1_rx_idx = 0;
-        }
+        u1_discard_line = 1;
+      }
+      else
+      {
+        u1_commands[u1_head][u1_rx_idx++] = (char)u1_rx_byte;
       }
     }
     HAL_UART_Receive_IT(&huart1, &u1_rx_byte, 1);
@@ -675,6 +866,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
   if (huart->Instance == USART1)
   {
     u1_rx_idx = 0;
+    u1_discard_line = 1;
     HAL_UART_Receive_IT(&huart1, &u1_rx_byte, 1);
   }
 }
