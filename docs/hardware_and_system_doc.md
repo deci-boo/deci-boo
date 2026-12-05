@@ -86,7 +86,7 @@
 
 Deci-Boo! ใช้ **NETPIE 2020** ให้ผู้ใช้ดูข้อมูลและควบคุมบอร์ดผ่านอินเทอร์เน็ต STM32 อ่านเซนเซอร์และส่งค่าผ่าน UART ให้ ESP32-S3 จากนั้น ESP32-S3 ส่งข้อมูล JSON ไปยัง `mqtt.netpie.io:1883` ที่หัวข้อ `@shadow/data/update` ส่วน `web/server.py` อ่านและเขียน Device Shadow ผ่าน HTTPS REST API ให้หน้าเว็บ Deci-Boo! ใช้ข้อมูลชุดเดียวกันในแท็บ IoT และ Game ผู้ใช้เปิดหน้าเว็บที่ `http://localhost:8000/` บนเครื่องที่รัน Python ได้ แม้เครื่องนั้นกับ ESP32 จะใช้อินเทอร์เน็ตคนละเครือข่าย [คู่มือ MQTT](https://docs.netpie.io/mqtt-api.html) · [คู่มือ REST API](https://docs.netpie.io/device-api.html)
 
-คำสั่งจากหน้าเว็บส่งย้อนผ่าน Python → NETPIE → ESP32-S3 → STM32 โดย Python ส่งไปยัง REST topic `deciboo/cmd` และ ESP32 รับจาก MQTT topic `@msg/deciboo/cmd` ตัวอย่างคำสั่งที่ระบบใช้คือ `SET_TH,800` สำหรับปรับเกณฑ์เสียง และ `ROAR,2000,3000` สำหรับเริ่มวัดเสียงในตาจัดอันดับ คำสั่งเกมมีรหัสแมตช์กำกับ ส่วน NETPIE Dashboard ส่งคำสั่งปรับเกณฑ์ผ่าน Private Message `cmd` ได้เมื่อเปิดสิทธิ์ Publish Message [คู่มือ Dashboard](https://docs.netpie.io/dashboard.html)
+คำสั่งจากหน้าเว็บส่งย้อนผ่าน Python → NETPIE → ESP32-S3 → STM32 โดย Python ส่งไปยัง REST topic `deciboo/cmd` และ ESP32 รับจาก MQTT topic `@msg/deciboo/cmd` ตัวอย่างคำสั่งที่ระบบใช้คือ `SET_TH,800` สำหรับปรับเกณฑ์เสียง และ `ROAR,2000,3000` สำหรับเริ่มวัดเสียงในตาจัดอันดับ คำสั่งเกมมีรหัสแมตช์กำกับ ผู้ใช้ปรับเกณฑ์และเล่นเกมผ่านเว็บ Deci-Boo! ส่วน NETPIE Dashboard ใช้แสดงข้อมูลจาก Shadow และ Feed [คู่มือ Dashboard](https://docs.netpie.io/dashboard.html)
 
 ESP32-S3 แยกการเชื่อมต่อและรับส่ง MQTT ออกจากลูปหลักที่อ่าน UART หาก NETPIE ติดต่อไม่ได้ งาน MQTT จะลองเชื่อมต่อใหม่หลังเว้น 5 วินาที STM32 ยังวัดเสียงและควบคุมไฟได้ที่บอร์ด ส่วนหน้าเว็บรอข้อมูลและการรับส่งคำสั่งผ่าน NETPIE กลับมา
 
@@ -101,7 +101,7 @@ ESP32-S3 แยกการเชื่อมต่อและรับส่�
 
 ในโหมดเฝ้าระวัง ESP32 ส่งข้อมูลประมาณทุก 2 วินาที และส่งเร็วขึ้นได้เมื่อสถานะหรือเกณฑ์เปลี่ยน ในโหมดเกม ESP32 ส่งสถานะเกมประมาณทุก 350 มิลลิวินาที และส่งเมื่อมีผลตาใหม่ โดยกำหนด `store: false` และ `trigger: false` ให้ข้อมูลเกม ค่าความดังล่าสุดของโหมดเฝ้าระวังจึงยังปรากฏบน Shadow และกราฟ Peak History ใน Feed ไม่มีจุดเฝ้าระวังเพิ่มระหว่างเกม กราฟของทีมใช้ Datatag `peak` เก็บย้อนหลัง 7 วัน [คู่มือ Device Shadow และ Feed](https://docs.netpie.io/device-config.html)
 
-หน้าเว็บ Deci-Boo! และ NETPIE Dashboard ใช้ตารางอันดับชุดเดียวกันใน Device Shadow
+หน้า IoT และ [NETPIE Dashboard](../README.md#netpie-dashboard) แสดงระดับเสียง เกณฑ์ สถานะไฟ และจำนวนเหตุเสียงตั้งแต่ STM32 บูตครั้งล่าสุดจาก Device Shadow ชุดเดียวกัน ตัวนับเริ่มจากศูนย์เมื่อเปิดเครื่องหรือรีเซ็ต STM32 เมื่อเข้าโหมดเกม ทั้งคู่แสดงสถานะพักเฝ้าระวังพร้อมระบุว่าค่าระดับเสียงเป็นค่าล่าสุดก่อนพัก Dashboard แสดงเกจระดับเสียงและกราฟ Peak History จาก Feed ย้อนหลัง 2 ชั่วโมง พร้อม Leaderboard ชุดเดียวกับหน้าเว็บ
 
 ### 4.3 Cloud Dashboard และหลักฐานการทดสอบ
 

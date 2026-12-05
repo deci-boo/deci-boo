@@ -50,7 +50,7 @@ Both tabs send commands through browser → Python server → NETPIE → ESP32 �
 
 - **IoT** shows live amplitude, the KY-009 color state reported by the STM32, threshold ranges, and the alert count since boot. Yellow covers the range from half the alert threshold up to one unit below it. The board holds yellow for about 0.6 s and red for about 1.2 s after the sound drops. A continuous alert counts as one event. Turning the dial changes the alert threshold and pressing it restores 400.
 - **Game** asks for two different nicknames and characters for a real match. Start a turn on the web or with the KY-040 button. After a 3 s countdown, the STM32 measures peak and time at or above the game threshold. A passing turn needs at least 0.2 s above the threshold. The score uses `th/10`, `(peak−th)/20`, and the percentage of the turn spent at or above the threshold. The higher total wins.
-- The STM32 reports a single mode to every tab. Starting a match pauses monitoring, preserves its threshold, and locks its controls. Finishing, exiting, or losing contact with the game for 30 s returns the STM32 to monitoring.
+- The STM32 reports a single mode to every tab. Starting a match pauses monitoring, preserves its threshold, and locks its controls. Both IoT views label the retained sound reading as the last reading before the pause. Finishing, exiting, or losing contact with the game for 30 s returns the STM32 to monitoring.
 - Both modes offer a slider and a number field for the threshold. Unranked play is the default. Choose **จัดอันดับ** to use 3 rounds per player, a 3 s roar window and threshold 2000. The Python server calculates Ranked scores from six STM32 results for the same match observed in NETPIE Device Shadow. Shadow stores the latest match and the top 10 board-verified scores, using each exact nickname's best total.
 
 During a game, the ESP32 publishes game status to Shadow and pauses updates to the IoT Feed.
@@ -72,12 +72,17 @@ Each message ends with `\n`.
 
 ### NETPIE Dashboard
 
-1. Create a Device in NETPIE, configure its credentials, and connect both boards. Verify that `amp`, `mode` and `noise_events` update in Device Shadow.
-2. In the Dashboard, add the Device as a data source with **Read Shadow**. Add a Gauge for `amp` and Text widgets for `monitor_active` and `noise_events`. A value of zero for `monitor_active` means monitoring is paused or the STM32 is unavailable. During a game, the Shadow retains the last monitoring readings and the Feed receives no new monitoring samples.
-3. For a history chart, create numeric Datatags for `peak` and `noise_events`, and give the Dashboard **Read Feed**. For a threshold slider, enable **Publish Message**, disable the control while `monitor_active` is zero, and send Private Message topic `cmd` with value `"SET_TH," + value`.
-4. Add a Text widget bound to `leaderboard_text` for Ranked scores. The Python server writes `lastMatch` to Shadow after a match and updates `leaderboard` after a verified Ranked match. The web app reads the ranking from Python via `GET /api/leaderboard`.
+1. Add the Device to the Dashboard with **Read Shadow** and **Read Feed**. The Dashboard uses read privileges. Use the Deci-Boo! web app to adjust thresholds and play games.
+2. At the top of the IoT panel, use a native **Gauge** titled **ระดับเสียงล่าสุด**. Set the value to `#["deci-boo-bridge"]["shadow"]["amp"]`, units to ADC, scale to 0–4095 and decimals to 0. Turn off **Human Friendly Number** to show the exact scale.
+3. Below the gauge, use a **Chart** titled **Peak History · 2 ชม.** with `#["deci-boo-bridge"]["feed"]` as its source and the numeric `peak` Datatag as its filter. Set the range to **2 Hours**, enable **Strict Time Range** and set the height to **4 blocks**. To inspect exact dates and times, use **Device → Feed → From - To**.
+4. Below the chart, use **Text** widgets for **เหตุเสียงตั้งแต่บูต STM32** and **สถานะ IoT**. Use the [event count](docs/netpie/noise-events-value.txt) and [status](docs/netpie/monitoring-status-value.txt) expressions in each widget's **Editor**. For **เกณฑ์เสียง**, paste the [compact HTML widget](docs/netpie/monitoring-thresholds-widget.html) into an **HTML** widget and set **Height Blocks** to **1**. Replace `deci-boo-bridge` in the expressions if the Dashboard uses a different Device alias. The status indicates when the gauge is showing the reading from before a game paused monitoring.
+5. Keep the game panel as a read-only **Leaderboard**. A Text widget can display `#["deci-boo-bridge"]["shadow"]["leaderboard_text"]`. The web app reads the same rankings via `GET /api/leaderboard`.
 
 [NETPIE Device Shadow and Feed](https://docs.netpie.io/device-config.html) · [NETPIE Dashboard widgets](https://docs.netpie.io/dashboard.html)
+
+To reuse the full layout, choose **… → Export** in the saved NETPIE Dashboard. The exported JSON can be selected through **… → Import** in a Dashboard with the same Device alias. Review the layout before saving.
+
+The [compact Dashboard configuration](docs/netpie/dashboard-config-import.json) is based on the project’s NETPIE export. It keeps the gauge, history chart and leaderboard and groups the monitoring status, thresholds and event count below the chart.
 
 For a cloud hardware check, start the Python server and open two tabs at localhost. Apply a monitoring threshold, start a Ranked match, and confirm that the second tab shows monitoring paused and the noise count stays unchanged. Finish the match and check that monitoring resumes with the previous threshold and the verified result appears in NETPIE. Repeat with the ESP32 and computer on different Internet connections.
 

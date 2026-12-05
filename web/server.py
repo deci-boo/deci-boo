@@ -384,7 +384,8 @@ def build_status_from_shadow(shadow: dict, match: str = "") -> dict:
         leaderboard = []
 
     mode = int(data.get("mode", 0) or 0)
-    amp_val = int(data.get("amp", 0) or 0)
+    monitor_amp = data.get("amp")
+    amp_val = int(monitor_amp or 0)
     game_amp = int(data.get("gameAmp", amp_val) or 0)
     monitor_active = bool(data.get("monitor_active", 1 if (online and mode == 0) else 0))
     owns_game = bool(match) and match == data.get("game_session") and online and mode == 1
@@ -396,6 +397,7 @@ def build_status_from_shadow(shadow: dict, match: str = "") -> dict:
         "source": "NETPIE",
         "shadowAgeMs": max(0, age_ms),
         "amp": game_amp if mode == 1 else amp_val,
+        "monitorAmp": amp_val if online and monitor_amp is not None else None,
         "gameAmp": game_amp,
         "peak": int(data.get("peak", 0) or 0),
         "warn": int(data.get("warn", 200) or 200),

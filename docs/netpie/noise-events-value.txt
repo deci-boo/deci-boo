@@ -1,0 +1,1 @@
+((connected,stm,count)=>Number(connected)===1&&Number(stm)===1&&count!=null&&count!==""&&Number.isFinite(Number(count))?Number(count):"—")(#["deci-boo-bridge"]["status"],#["deci-boo-bridge"]["shadow"]["stm"],#["deci-boo-bridge"]["shadow"]["noise_events"])

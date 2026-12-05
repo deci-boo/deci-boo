@@ -347,8 +347,8 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
 
 <section id="monitorView" class="card">
   <h2 class="title">ระดับเสียง</h2>
-  <p id="monitorStatus" class="monitor-status" role="status">รอ STM32…</p>
-  <progress id="monitorMeter" value="0" max="4095" aria-label="ระดับเสียง"></progress>
+  <p id="monitorStatus" class="monitor-status" role="status">รอข้อมูลจาก STM32</p>
+  <progress id="monitorMeter" value="0" max="4095" aria-label="ระดับเสียงสด (ADC)" hidden></progress>
   <dl class="monitor-legend" aria-label="ช่วงระดับเสียงของไฟ KY-009">
     <div class="quiet"><dt>เขียว</dt><dd id="quietRange">—</dd></div>
     <div class="warn"><dt>เหลือง</dt><dd id="warnRange">—</dd></div>
@@ -356,10 +356,10 @@ code{background:#0b0c10;padding:1px 6px;border-radius:5px;font-size:13px}
   </dl>
   <p class="monitor-legend-note">สีแสดงตามสถานะของบอร์ดและอาจค้างสั้น ๆ หลังเสียงเบาลง</p>
   <dl class="monitor-values">
-    <div><dt>ระดับเสียง (ADC)</dt><dd id="monitorAmp">—</dd></div>
+    <div><dt id="monitorAmpLabel">ระดับเสียงสด (ADC)</dt><dd id="monitorAmp">—</dd></div>
     <div><dt>เกณฑ์เริ่มเตือน</dt><dd id="monitorWarn">—</dd></div>
     <div><dt>เกณฑ์เสียงดัง</dt><dd id="monitorAlert">—</dd></div>
-    <div><dt>เหตุเสียงตั้งแต่เปิดบอร์ด</dt><dd id="monitorEvents">—</dd></div>
+    <div><dt title="เริ่มนับใหม่เมื่อ STM32 เปิดเครื่องหรือรีเซ็ต">เหตุเสียงตั้งแต่บูต STM32</dt><dd id="monitorEvents">—</dd></div>
   </dl>
   <form id="monitorForm">
     <div class="threshold-control">
@@ -686,29 +686,35 @@ monitorRange.addEventListener('input', () => editMonitorThreshold(monitorRange, 
 
 function renderMonitor(status) {
   const online = Boolean(status?.online);
-  const paused = status?.mode === 1 || Boolean(S.matchId);
-  const live = online && !paused;
+  const paused = online && status.mode === 1;
+  const live = online && status.mode === 0 && status.monitorActive;
+  const amp = live || paused ? status.monitorAmp ?? null : null;
+  const canSetThreshold = live && !S.matchId;
   const level = live ? monitorLevels[status.state] : null;
   const indicator = $('#monitorStatus');
-  const message = !online ? 'รอ STM32…'
-    : paused ? 'พักระหว่างเล่นเกม' : level?.label ?? 'รอข้อมูล';
+  const message = paused ? 'พักเฝ้าระวังระหว่างเล่นเกม'
+    : live ? (level ? `เฝ้าระวัง · ${level.label}` : 'เฝ้าระวัง')
+    : 'รอข้อมูลจาก STM32';
   $('#monitorView').dataset.level = level?.key ?? 'inactive';
   if (indicator.textContent !== message) indicator.textContent = message;
   $('#quietRange').textContent = online ? `ต่ำกว่า ${status.warn}` : '—';
   $('#warnRange').textContent = online ? `${status.warn}–${status.alert - 1}` : '—';
   $('#alertRange').textContent = online ? `${status.alert} ขึ้นไป` : '—';
-  $('#monitorAmp').textContent = live ? status.amp : '—';
+  $('#monitorAmpLabel').textContent = paused ? 'ระดับเสียงล่าสุดก่อนพัก (ADC)' : 'ระดับเสียงสด (ADC)';
+  $('#monitorAmp').textContent = amp ?? '—';
   $('#monitorWarn').textContent = online ? status.warn : '—';
   $('#monitorAlert').textContent = online ? status.alert : '—';
   $('#monitorEvents').textContent = online ? status.noise_events ?? '—' : '—';
-  $('#monitorMeter').value = live ? status.amp : 0;
-  if (live && !monitorEdited) {
+  const meter = $('#monitorMeter');
+  meter.hidden = !live || amp === null;
+  meter.value = live ? amp ?? 0 : 0;
+  if (canSetThreshold && !monitorEdited) {
     monitorTarget.value = status.alert;
     monitorRange.value = status.alert;
   }
-  monitorTarget.disabled = !live;
-  monitorRange.disabled = !live;
-  $('#monitorApply').disabled = !live;
+  monitorTarget.disabled = !canSetThreshold;
+  monitorRange.disabled = !canSetThreshold;
+  $('#monitorApply').disabled = !canSetThreshold;
 }
 
 $('#tabMonitor').addEventListener('click', () => showView('monitor'));
@@ -718,7 +724,7 @@ $('#tabGame').addEventListener('click', () => {
 });
 $('#monitorForm').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!S.online || S.mode === 1 || S.matchId) return;
+  if (S.matchId || $('#monitorApply').disabled) return;
 
   const feedback = $('#monitorFeedback');
   const threshold = monitorTarget.value;
